@@ -1,0 +1,102 @@
+# AI 短剧工厂
+
+**输入题材，自动跑完 11 道工序，产出成片**的 AI 短剧生产平台。
+
+后端 Spring Boot 3.3 + PF4J 插件容器 ｜ 前端 Vue 3.5 + Element Plus ｜ 数据库 PostgreSQL 18
+
+---
+
+## 它做什么
+
+给一个剧目标题和题材，平台按固定流水线自动生产。**每一道工序都是一个可替换的 AI 能力插件**：
+
+```
+脚本 → 合规 → 角色 → 分镜 → 配图 → 视频 → 质检 → 配音 → 配乐 → 字幕 → 合成
+```
+
+| 设计要点 | 说明 |
+|---|---|
+| **插件化** | 18 个能力 SPI，宿主只认接口。把 mock 换成真实厂商（硅基流动 / 火山方舟）**不用改宿主一行代码** |
+| **事件驱动** | 阶段事件广播；日志落库 / 状态回写 / 计费扣费 / 站内通知 / 预算告警都是独立监听器，换消息中间件不影响业务 |
+| **计费域独立** | 计费刻意**不进**插件体系——平台自己的商业模式不该能被"摘掉一个插件"给摘掉 |
+| **成本可溯源** | 三家模型平台的计价口径统一折算成"单次调用约多少钱"参与排序，原始单价与来源链接原样保留 |
+
+## 目录结构
+
+```
+.
+├── ai-drama-backend/        后端
+│   ├── drama-server/          Spring Boot 宿主：REST API / 流水线编排 / 计费域
+│   ├── drama-plugin-api/      插件 SPI（18 个能力接口）
+│   ├── plugins/               7 个插件：mock 三件套 + 真实模型 + 火山方舟 + 市场数据源
+│   └── docs/                  验证脚本矩阵 + 演示环境说明
+└── ai-drama-frontend/       前端 Vue 3 单页应用（15 个页面）
+```
+
+## 快速开始
+
+**环境依赖**：JDK 21、PostgreSQL 18、Node.js 22、ffmpeg
+
+```bash
+# 1) 后端：编译并启动
+cd ai-drama-backend
+mvn -DskipTests package
+cd drama-server
+java -jar target/drama-server-1.0.0.jar --server.port=8080
+```
+
+> ⚠️ **必须在 `drama-server/` 目录下启动。** 插件目录是相对**运行目录**配置的
+> （`drama.plugins-dir=./plugins`），从仓库根启动会加载到 **0 个插件**，
+> 症状是启动后报「缺少能力 ScriptGenerator」。
+
+```bash
+# 2) 前端
+cd ai-drama-frontend
+npm install
+npm run dev                  # http://127.0.0.1:5173
+```
+
+数据库口令读环境变量 `DB_PASSWORD`（未设置时回落到本机开发默认值）。
+ffmpeg 可用 `-Ddrama.model.ffmpeg-path=<绝对路径>` 或环境变量 `FFMPEG_PATH` 指定，
+都不指定时从系统 PATH 中查找 `ffmpeg`。
+
+### 演示账号
+
+| 用户名 | 密码 | 角色 |
+|---|---|---|
+| `admin` | `admin123` | 管理员（可进管理后台） |
+| `editor` | `editor123` | 编辑 |
+| `reviewer` | `reviewer123` | 审核员 |
+
+## 两个运行档位
+
+| 档位 | 命名空间 | mock 成片 | 流水线结果 |
+|---|---|---|---|
+| 默认 | `public` schema | 180B 占位、**无音轨** | 跑到合成阶段**按设计失败** |
+| demo | 独立 `demo` schema | ffmpeg 合成带音轨小 mp4 | 11 道工序跑满 **COMPLETED** |
+
+```bash
+java -jar target/drama-server-1.0.0.jar --spring.profiles.active=demo --server.port=8080
+```
+
+> 默认档在合成阶段失败**不是 bug**：成片复验门要求产出必须有音轨，而 mock 占位文件没有。
+> demo 档并没有关掉这道门，只是让 mock 真的合成一个带音轨的文件——**复验门本身没有任何特判**。
+
+## 文档
+
+| 文档 | 内容 |
+|---|---|
+| [`ai-drama-backend/README.md`](ai-drama-backend/README.md) | 架构、18 个能力 SPI、模型层定价与智能选型、计费域 |
+| [`ai-drama-frontend/README.md`](ai-drama-frontend/README.md) | 15 个页面清单、路由守卫、前端约定 |
+| [`ai-drama-backend/docs/演示环境.md`](ai-drama-backend/docs/演示环境.md) | demo 档重置与验证脚本用法 |
+
+## 验证脚本
+
+`ai-drama-backend/docs/` 下有一组可直接执行的验证脚本：
+
+```bash
+python docs/verify-api-sweep.py    # 前端每个 API 调用打一遍真后端
+node   docs/ui-sweep.mjs           # 真浏览器逐页巡检所有路由
+bash   docs/verify-demo-e2e.sh     # demo 档端到端：11 工序跑到 COMPLETED
+bash   docs/verify-all.sh          # 一把梭
+```
