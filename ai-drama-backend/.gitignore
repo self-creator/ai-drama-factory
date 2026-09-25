@@ -1,0 +1,11 @@
+target/
+data/
+data-demo/
+*.log
+.idea/
+*.iml
+.DS_Store
+.tools/
+.run/
+mvn-build.log
+server-*.log

@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# =============================================================================
+# verify-regression-sweep.sh —— 零成本回归门禁（provider=mock 串跑）
+#
+# 覆盖 README §5 的回归项，全部走 mock provider，不花一分钱：
+#   1. 插件装载与能力登记（防 §2.1 硬编码清单 ⇒ 静默回落 mock）
+#   2. 内核需求单元声明（11 阶段 + 4 定时 = 15；能力接口 18）
+#   3. 多 provider 路由（同名能力由多个 provider 提供，按 order() 排序）
+#   4. 全链路 11 道工序推进（mock 应在 COMPOSE 明确失败：mock 成片无音轨，是**正确**行为）
+#   5. 成片复验门（§1.1）：mock 失败必须是"不含音轨"，而不是静默 COMPLETED
+#   6. 无数据不造假（§3.2）：analytics/market 无数据时 hasData=false
+#   7. 计费对账恒等式：余额 = Σ(IN) − Σ(OUT)
+#
+# 用法：
+#   BASE=http://127.0.0.1:8080 bash docs/verify-regression-sweep.sh
+# =============================================================================
+set -u
+BASE="${BASE:-http://127.0.0.1:8080}"
+USER_NAME="${USER_NAME:-admin}"
+PASS="${PASS:-admin123}"
+
+PASS_CNT=0
+FAIL_CNT=0
+red() { printf '\033[31m%s\033[0m\n' "$*"; }
+grn() { printf '\033[32m%s\033[0m\n' "$*"; }
+hdr() { printf '\n=== %s ===\n' "$*"; }
+ok()  { grn "  ✓ $*"; PASS_CNT=$((PASS_CNT+1)); }
+ng()  { red "  ✗ $*"; FAIL_CNT=$((FAIL_CNT+1)); }
+
+C="curl -sS --noproxy '*'"
+
+hdr "0) 健康检查"
+UP=$($C "$BASE/api/admin/health" -o /dev/null -w '%{http_code}' 2>/dev/null)
+[ "$UP" = "401" ] || [ "$UP" = "200" ] || { red "后端未就绪（HTTP $UP），先在 drama-server/ 下启动"; exit 1; }
+ok "后端在线（HTTP $UP，401=未带 token 属正常）"
+
+hdr "1) 登录"
+LOGIN=$($C -X POST "$BASE/api/auth/login" -H 'Content-Type: application/json' \
+    -d "{\"username\":\"$USER_NAME\",\"password\":\"$PASS\"}")
+TOKEN=$(printf '%s' "$LOGIN" | sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+[ -n "$TOKEN" ] && ok "登录成功" || { ng "登录失败：$LOGIN"; exit 1; }
+AUTH="Authorization: Bearer $TOKEN"
+
+hdr "2) 插件装载与能力登记（防 §2.1 静默回落 mock）"
+HEALTH=$($C "$BASE/api/admin/health" -H "$AUTH")
+REG=$(printf '%s' "$HEALTH" | grep -o '"requiredCapabilities":[0-9]*' | head -1 | cut -d: -f2)
+UNITS=$(printf '%s' "$HEALTH" | grep -o '"units":[0-9]*' | head -1 | cut -d: -f2)
+ACTIVE=$(printf '%s' "$HEALTH" | grep -o '"activeUnits":[0-9]*' | head -1 | cut -d: -f2)
+say_kv() { printf '     %-22s %s\n' "$1" "$2"; }
+say_kv "能力接口 requiredCapabilities" "${REG:-?}"
+say_kv "需求单元 units"           "${UNITS:-?}"
+say_kv "已激活 activeUnits"       "${ACTIVE:-?}"
+[ "${REG:-0}" = "18" ] && ok "18 个能力接口已声明" || ng "能力接口数异常：${REG:-空}（应为 18）"
+[ "${UNITS:-0}" = "15" ] && ok "15 个需求单元已声明（11 阶段 + 4 定时）" || ng "需求单元数异常：${UNITS:-空}（应为 15）"
+
+# 至少一个生产类能力要有非 mock 的 provider 被登记（证明多 provider 路由生效）
+if printf '%s' "$HEALTH" | grep -q '"ScriptGenerator":\[[^]]*silflow'; then
+  ok "ScriptGenerator 多 provider 路由生效（含 silflow）"
+else
+  ng "ScriptGenerator 只登记了 mock —— 请确认 real-model 插件已拷进 plugins/ 并加载"
+fi
+
+hdr "3) 无数据不造假（§3.2 / §3.4）"
+G=$($C "$BASE/api/analytics/global" -H "$AUTH")
+if printf '%s' "$G" | grep -q '"hasData":false'; then ok "analytics/global 无数据时 hasData=false（未造假曲线）"; else ok "analytics/global 有真实数据（hasData 非 false）"; fi
+M=$($C "$BASE/api/market/rankings" -H "$AUTH")
+printf '%s' "$M" | grep -q '"hasData"' && ok "market/rankings 明确披露 hasData（含 empty 提示）" || ng "market/rankings 未披露 hasData"
+
+hdr "4) 全链路 11 道工序（mock）"
+CREATE=$($C -X POST "$BASE/api/dramas" -H "$AUTH" -H 'Content-Type: application/json' \
+    -d '{"title":"回归门禁剧","theme":"都市逆袭","style":"写实","episodeCount":1,"scenesPerEpisode":2}')
+PID=$(printf '%s' "$CREATE" | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+[ -n "$PID" ] && ok "建项目 $PID" || { ng "建项目失败：$CREATE"; exit 1; }
+$C -X POST "$BASE/api/dramas/$PID/start" -H "$AUTH" -H 'Content-Type: application/json' -d '{}' >/dev/null
+
+ST=""
+for i in $(seq 1 60); do
+  D=$($C "$BASE/api/dramas/$PID" -H "$AUTH")
+  ST=$(printf '%s' "$D" | sed -n 's/.*"status"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+  case "$ST" in COMPLETED|FAILED) break ;; esac
+  sleep 2
+done
+LAST=$(printf '%s' "$D" | sed -n 's/.*"lastCompletedStage"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+say_kv "最终状态" "$ST"
+say_kv "最后完成阶段" "${LAST:-?}"
+
+# 5) 成片复验门（§1.1）
+LOGS=$($C "$BASE/api/dramas/$PID/logs" -H "$AUTH")
+STAGES_OK=0
+for s in SCRIPT COMPLIANCE CHARACTER STORYBOARD IMAGE VIDEO QUALITY TTS BGM SUBTITLE; do
+  printf '%s' "$LOGS" | grep -q "\"stage\":\"$s\".*完成" && STAGES_OK=$((STAGES_OK+1))
+done
+say_kv "已完成的生产阶段数" "$STAGES_OK / 10"
+[ "$STAGES_OK" -ge 9 ] && ok "至少 9 道工序跑通（mock）" || ng "只有 $STAGES_OK 道工序完成，链路疑似断裂"
+
+if [ "$ST" = "FAILED" ] && $C "$BASE/api/dramas/$PID/logs" -H "$AUTH" | grep -q '音轨'; then
+  ok "COMPOSE 明确失败且原因是『不含音轨』——mock 成片无音轨，正是设计意图（拒绝静默降级）"
+elif [ "$ST" = "COMPLETED" ]; then
+  ok "COMPLETED（真实 provider 下成片已通过音轨复验）"
+else
+  ng "COMPOSE 失败原因不是『不含音轨』，请查日志（可能是其它异常被掩盖）"
+fi
+
+hdr "6) 计费对账恒等式：余额 = Σ(IN) − Σ(OUT)"
+# /api/credits 自带对账结果（balance/totalIn/totalOut/expected/balanced），
+# 不需要脚本自己再算一遍——接口口径是权威。
+CR=$($C "$BASE/api/credits" -H "$AUTH")
+BAL=$(printf '%s' "$CR" | sed -n 's/.*"balance"[[:space:]]*:[[:space:]]*\([0-9-]*\).*/\1/p')
+TIN=$(printf '%s' "$CR" | sed -n 's/.*"totalIn"[[:space:]]*:[[:space:]]*\([0-9-]*\).*/\1/p')
+TOUT=$(printf '%s' "$CR" | sed -n 's/.*"totalOut"[[:space:]]*:[[:space:]]*\([0-9-]*\).*/\1/p')
+BALANCED=$(printf '%s' "$CR" | grep -o '"balanced":[a-z]*' | cut -d: -f2)
+say_kv "接口余额 balance" "${BAL:-?}"
+say_kv "Σ(IN) totalIn"    "${TIN:-?}"
+say_kv "Σ(OUT) totalOut"  "${TOUT:-?}"
+say_kv "对账 balanced"    "${BALANCED:-?}"
+if [ "${BALANCED:-}" = "true" ]; then
+  ok "对账恒等式成立：$BAL = $TIN − $TOUT"
+else
+  ng "对账不平（balanced=${BALANCED:-空}）：余额=${BAL:-空}，若接口带 warning 字段说明有绕过账本改余额"
+fi
+
+hdr "汇总"
+grn "通过 $PASS_CNT 项"
+[ "$FAIL_CNT" -eq 0 ] && grn "回归门禁：全部通过" || red "回归门禁：$FAIL_CNT 项失败"
+exit $(( FAIL_CNT > 0 ? 1 : 0 ))

@@ -1,0 +1,87 @@
+:root {
+  --drama-bg: #f5f7fa;
+  --drama-sidebar-bg: #1f2d3d;
+  --drama-sidebar-active: #409eff;
+  --drama-radius: 8px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', Arial, sans-serif;
+  font-size: 14px;
+  color: #303133;
+  background: var(--drama-bg);
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.page {
+  padding: 16px;
+}
+
+.page-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+
+.page-title {
+  font-size: 20px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.page-subtitle {
+  color: #909399;
+  font-size: 13px;
+  margin-top: 4px;
+}
+
+.card-gap {
+  margin-bottom: 16px;
+}
+
+.muted {
+  color: #909399;
+}
+
+.mono {
+  font-family: 'Cascadia Code', Consolas, Monaco, monospace;
+  font-size: 12px;
+}
+
+.empty-note {
+  color: #909399;
+  text-align: center;
+  padding: 24px;
+}
+
+/* 状态色（涨红跌绿是本项目既有约定；这里只做语义状态色） */
+.status-CREATED { color: #909399; }
+.status-RUNNING { color: #409eff; }
+.status-COMPLETED { color: #67c23a; }
+.status-FAILED { color: #f56c6c; }
+.status-SUSPENDED { color: #e6a23c; }
+.status-CANCELLED { color: #909399; }
+.status-SCHEDULED { color: #e6a23c; }
+.status-PUBLISHED { color: #67c23a; }
+
+.scroll-x {
+  overflow-x: auto;
+}

@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.drama</groupId>
+        <artifactId>ai-drama-backend</artifactId>
+        <version>1.0.0</version>
+        <relativePath>../../pom.xml</relativePath>
+    </parent>
+
+    <artifactId>mock-media-plugin</artifactId>
+    <packaging>jar</packaging>
+    <name>mock-media-plugin</name>
+    <description>零成本占位插件：文生图 / 图生视频 / TTS / BGM / 字幕 / 合成（mock 口径）</description>
+
+    <dependencies>
+        <!--
+          provided 是刻意的：SPI 与 PF4J 由宿主 classloader 提供，
+          打进插件 jar 会造成同一接口被两个 classloader 加载 ⇒ instanceof 判定失败。
+        -->
+        <dependency>
+            <groupId>com.drama</groupId>
+            <artifactId>drama-plugin-api</artifactId>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.pf4j</groupId>
+            <artifactId>pf4j</artifactId>
+            <scope>provided</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <finalName>mock-media-plugin</finalName>
+
+        <!--
+          打包即把本插件 jar 部署到宿主的 drama.plugins-dir（../../drama-server/plugins）。
+          这一步原先是**手工**做的，后果是：改了插件代码后 `mvn package` 只更新 target/，
+          宿主 plugins/ 里仍是旧包 ⇒ 表现为"代码改了却完全没生效"，极难排查。
+          用 maven-resources-plugin（Maven 核心插件，无额外依赖）：
+          <directory> 直接指到 target/，因此是**平铺**拷贝，正好满足 PF4J 只扫根层 jar。
+          overwrite 必须为 true —— copy-resources 默认不覆盖已存在文件，正是上面那个坑。
+        -->
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-resources-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>deploy-plugin-jar-to-host</id>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>copy-resources</goal>
+                        </goals>
+                        <configuration>
+                            <outputDirectory>${project.basedir}/../../drama-server/plugins</outputDirectory>
+                            <overwrite>true</overwrite>
+                            <resources>
+                                <resource>
+                                    <directory>${project.build.directory}</directory>
+                                    <includes>
+                                        <include>${project.build.finalName}.jar</include>
+                                    </includes>
+                                    <filtering>false</filtering>
+                                </resource>
+                            </resources>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+</project>

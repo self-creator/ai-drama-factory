@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.drama</groupId>
+        <artifactId>ai-drama-backend</artifactId>
+        <version>1.0.0</version>
+    </parent>
+
+    <artifactId>drama-server</artifactId>
+    <name>drama-server</name>
+    <description>宿主：REST API + 流水线编排 + Cordis 内核 + PF4J 插件容器</description>
+
+    <dependencies>
+        <!-- SPI 契约 -->
+        <dependency>
+            <groupId>com.drama</groupId>
+            <artifactId>drama-plugin-api</artifactId>
+        </dependency>
+
+        <!-- PF4J 插件容器 -->
+        <dependency>
+            <groupId>org.pf4j</groupId>
+            <artifactId>pf4j</artifactId>
+        </dependency>
+
+        <!-- Cordis4j 响应式内核：能力＝coeffect，provider 撤走则依赖方 drain -->
+        <dependency>
+            <groupId>io.cordis4j</groupId>
+            <artifactId>cordis4j-core</artifactId>
+        </dependency>
+
+        <!-- Web -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-validation</artifactId>
+        </dependency>
+
+        <!-- 持久化 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-jpa</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.h2database</groupId>
+            <artifactId>h2</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+
+        <!-- JWT（注册/登录 JWT + PBKDF2，PBKDF2 用 JDK 自带 SecretKeyFactory） -->
+        <dependency>
+            <groupId>io.jsonwebtoken</groupId>
+            <artifactId>jjwt-api</artifactId>
+            <version>0.12.6</version>
+        </dependency>
+        <dependency>
+            <groupId>io.jsonwebtoken</groupId>
+            <artifactId>jjwt-impl</artifactId>
+            <version>0.12.6</version>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.jsonwebtoken</groupId>
+            <artifactId>jjwt-jackson</artifactId>
+            <version>0.12.6</version>
+            <scope>runtime</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <scope>provided</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <finalName>drama-server-1.0.0</finalName>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+                <configuration>
+                    <mainClass>com.drama.server.DramaApplication</mainClass>
+                    <!--
+                      插件 jar 通过 drama.plugins-dir 从外部加载，不参与宿主 fat-jar。
+                      但 drama-plugin-api **必须**打进来：插件把它声明为 provided，
+                      即约定"由宿主 classloader 提供"。若这里把它排除掉，
+                      宿主自己的代码（如 CreditService 引用 StageKey）都会 NoClassDefFoundError，
+                      插件也会因找不到 SPI 而无法加载——两边一起炸。
+                    -->
+                </configuration>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>repackage</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+</project>

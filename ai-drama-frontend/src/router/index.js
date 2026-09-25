@@ -1,0 +1,160 @@
+import { createRouter, createWebHistory } from 'vue-router'
+import { useUserStore } from '@/stores/user'
+
+/**
+ * 路由表。meta:
+ *   title    —— 页面标题（顶栏/菜单）
+ *   icon     —— 侧边栏图标名（Element Plus 图标）
+ *   group    —— 菜单分组
+ *   admin    —— 仅 ADMIN 可见
+ *   public   —— 免登录
+ *   hidden   —— 不在侧边栏出现
+ */
+const routes = [
+  {
+    path: '/login',
+    name: 'login',
+    component: () => import('@/views/Login.vue'),
+    meta: { public: true, title: '登录', hidden: true },
+  },
+  {
+    path: '/',
+    component: () => import('@/layouts/MainLayout.vue'),
+    redirect: '/workspace',
+    children: [
+      {
+        path: 'workspace',
+        name: 'workspace',
+        component: () => import('@/views/workspace/WorkspaceView.vue'),
+        meta: { title: '我的工作台', icon: 'HomeFilled', group: '总览' },
+      },
+
+      // ---------------- 生产 ----------------
+      {
+        path: 'dramas',
+        name: 'dramas',
+        component: () => import('@/views/drama/DramaList.vue'),
+        meta: { title: '剧目管理', icon: 'Film', group: '生产' },
+      },
+      {
+        path: 'dramas/:id',
+        name: 'drama-detail',
+        component: () => import('@/views/drama/DramaDetail.vue'),
+        meta: { title: '剧目详情', hidden: true },
+      },
+
+      // ---------------- 模型 ----------------
+      {
+        path: 'models',
+        name: 'models',
+        component: () => import('@/views/model/ModelCenter.vue'),
+        meta: { title: '模型选型', icon: 'Cpu', group: '模型' },
+      },
+
+      // ---------------- 分发 ----------------
+      {
+        path: 'distributions',
+        name: 'distributions',
+        component: () => import('@/views/distribution/DistributionList.vue'),
+        meta: { title: '分发管理', icon: 'Promotion', group: '分发' },
+      },
+      {
+        path: 'accounts',
+        name: 'accounts',
+        component: () => import('@/views/account/AccountList.vue'),
+        meta: { title: '矩阵账号', icon: 'Avatar', group: '分发' },
+      },
+
+      // ---------------- 数据与市场 ----------------
+      {
+        path: 'analytics',
+        name: 'analytics',
+        component: () => import('@/views/analytics/AnalyticsView.vue'),
+        meta: { title: '数据分析', icon: 'TrendCharts', group: '数据' },
+      },
+      {
+        path: 'market',
+        name: 'market',
+        component: () => import('@/views/market/MarketView.vue'),
+        meta: { title: '市场看盘', icon: 'DataLine', group: '数据' },
+      },
+
+      // ---------------- 商业化 ----------------
+      {
+        path: 'billing',
+        name: 'billing',
+        component: () => import('@/views/billing/BillingView.vue'),
+        meta: { title: '订阅与计费', icon: 'Wallet', group: '商业化' },
+      },
+
+      // ---------------- 协作 ----------------
+      {
+        path: 'team',
+        name: 'team',
+        component: () => import('@/views/team/TeamView.vue'),
+        meta: { title: '团队协作', icon: 'UserFilled', group: '协作' },
+      },
+      {
+        path: 'notifications',
+        name: 'notifications',
+        component: () => import('@/views/notification/NotificationView.vue'),
+        meta: { title: '站内通知', icon: 'Bell', group: '协作' },
+      },
+
+      // ---------------- 管理 ----------------
+      {
+        path: 'admin',
+        name: 'admin',
+        component: () => import('@/views/admin/AdminView.vue'),
+        meta: { title: '管理后台', icon: 'Setting', group: '系统', admin: true },
+      },
+    ],
+  },
+  {
+    path: '/:pathMatch(.*)*',
+    name: 'not-found',
+    component: () => import('@/views/NotFound.vue'),
+    meta: { public: true, hidden: true },
+  },
+]
+
+const router = createRouter({
+  history: createWebHistory(),
+  routes,
+  scrollBehavior: () => ({ top: 0 }),
+})
+
+// ---------------- 守卫 ----------------
+router.beforeEach(async (to) => {
+  const userStore = useUserStore()
+
+  // 首次进入：尝试用已存 token 恢复会话（/auth/me 未登录返回 401，被 http 层静默吞掉）
+  if (!userStore.loaded) {
+    await userStore.fetchMe()
+  }
+
+  if (to.meta.public) {
+    // 已登录还去登录页 → 直接进工作台
+    if (to.name === 'login' && userStore.isLoggedIn) {
+      return { name: 'workspace' }
+    }
+    return true
+  }
+
+  if (!userStore.isLoggedIn) {
+    return { name: 'login', query: { redirect: to.fullPath } }
+  }
+
+  if (to.meta.admin && !userStore.isAdmin) {
+    return { name: 'workspace' }
+  }
+
+  return true
+})
+
+router.afterEach((to) => {
+  const t = to.meta?.title
+  document.title = t ? `${t} · AI 短剧工厂` : 'AI 短剧工厂'
+})
+
+export default router

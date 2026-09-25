@@ -1,0 +1,37 @@
+# ============================================================
+# AI 漫剧工厂 —— 统一仓库忽略清单
+# 目标：只提交「源码 + 配置 + 文档」，不提交工具包/构建产物/运行数据/凭据
+# ============================================================
+
+# ---------- 非项目内容（本机开发环境，不属于本项目）----------
+apache-maven-3.9.16/
+repository/
+cordis4j/
+PG密码.txt
+
+# ---------- 后端 ----------
+# .tools/ 约 317MB（jdk21.zip + ffmpeg.exe），属可重新获取的工具，不入库
+ai-drama-backend/.tools/
+ai-drama-backend/.run/
+ai-drama-backend/.idea/
+# Maven 编译产物
+ai-drama-backend/**/target/
+ai-drama-backend/**/*.log
+ai-drama-backend/**/*.iml
+ai-drama-backend/drama-server/data/
+ai-drama-backend/drama-server/data-demo/
+# 宿主插件加载目录：构建时由各插件 pom 的 copy-resources 自动拷贝，属产物
+ai-drama-backend/drama-server/plugins/
+ai-drama-backend/mvn-build.log
+
+# ---------- 前端 ----------
+ai-drama-frontend/node_modules/
+ai-drama-frontend/dist/
+ai-drama-frontend/dist-ssr/
+ai-drama-frontend/.vite/
+ai-drama-frontend/*.timestamp-*.mjs
+
+# ---------- 通用 ----------
+.DS_Store
+Thumbs.db
+*.local

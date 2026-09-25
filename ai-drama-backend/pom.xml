@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-parent</artifactId>
+        <version>3.3.4</version>
+        <relativePath/>
+    </parent>
+
+    <groupId>com.drama</groupId>
+    <artifactId>ai-drama-backend</artifactId>
+    <version>1.0.0</version>
+    <packaging>pom</packaging>
+    <name>ai-drama-backend</name>
+    <description>AI 短剧自动化生成后端（Java 21 / 插件化 / 事件驱动）</description>
+
+    <modules>
+        <module>drama-plugin-api</module>
+        <module>drama-server</module>
+        <module>plugins/mock-script-plugin</module>
+        <module>plugins/mock-media-plugin</module>
+        <module>plugins/mock-distribution-plugin</module>
+        <module>plugins/real-distribution-plugin</module>
+        <module>plugins/real-model-plugin</module>
+        <module>plugins/volc-ark-plugin</module>
+        <module>plugins/market-source-plugin</module>
+    </modules>
+
+    <properties>
+        <java.version>21</java.version>
+        <maven.compiler.source>21</maven.compiler.source>
+        <maven.compiler.target>21</maven.compiler.target>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <pf4j.version>3.12.0</pf4j.version>
+        <lombok.version>1.18.34</lombok.version>
+        <!-- Cordis4j 响应式内核（本机 ../cordis4j 已 install 到本地仓库） -->
+        <cordis4j.version>0.4.2</cordis4j.version>
+        <jackson.version>2.17.2</jackson.version>
+        <maven-shade-plugin.version>3.5.3</maven-shade-plugin.version>
+    </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>org.pf4j</groupId>
+                <artifactId>pf4j</artifactId>
+                <version>${pf4j.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.cordis4j</groupId>
+                <artifactId>cordis4j-core</artifactId>
+                <version>${cordis4j.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.drama</groupId>
+                <artifactId>drama-plugin-api</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.projectlombok</groupId>
+                <artifactId>lombok</artifactId>
+                <version>${lombok.version}</version>
+                <scope>provided</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+    <build>
+        <pluginManagement>
+            <plugins>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-shade-plugin</artifactId>
+                    <version>${maven-shade-plugin.version}</version>
+                </plugin>
+            </plugins>
+        </pluginManagement>
+        <plugins>
+            <!--
+              显式声明注解处理器。两条都必须写：
+              1) Lombok —— maven-compiler-plugin 3.13 起不再从 classpath 自动探测处理器，
+                 只写 provided 依赖会导致 getter/setter 全部"找不到符号"。
+              2) PF4J 的 ExtensionAnnotationProcessor —— 它负责把 @Extension 类**索引进 jar**；
+                 一旦只声明 Lombok，javac 就不再运行其它处理器，
+                 结果是插件能加载、却"未登记任何能力"（这正是最难查的一类静默失效）。
+            -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <configuration>
+                    <annotationProcessorPaths>
+                        <path>
+                            <groupId>org.projectlombok</groupId>
+                            <artifactId>lombok</artifactId>
+                            <version>${lombok.version}</version>
+                        </path>
+                        <path>
+                            <groupId>org.pf4j</groupId>
+                            <artifactId>pf4j</artifactId>
+                            <version>${pf4j.version}</version>
+                        </path>
+                    </annotationProcessorPaths>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>

@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# =============================================================================
+# 一把梭总验：启动 demo 档 → ① API 全量扫荡  ② 前端真浏览器逐页巡检  → 清理
+#
+# 用法： bash docs/verify-all.sh
+#
+# 三个脚本的分工：
+#   verify-demo-e2e.sh     —— 后端侧：11 道工序是否跑到 COMPLETED、成片是否真有音轨、分发是否可发
+#   verify-api-sweep.py    —— 接口侧：把前端 api/*.js 里的每个调用都在真后端上打一遍
+#   ui-sweep.mjs           —— 页面侧：用本机 Edge headless 逐页打开，抓控制台报错/4xx/空白页
+#   本脚本                 —— 把后两者串起来跑（它们自己不负责起服务）
+#
+# 沙箱约束：启动 + 测试 + 清理必须写在同一次进程调用内（trap EXIT 收口）。
+# =============================================================================
+set -u
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+FRONTEND="$(cd "$ROOT/../ai-drama-frontend" && pwd)"
+cd "$ROOT"
+
+JAVA=/d/soft/jdk-21/bin/java.exe
+NODE=/c/Users/Administrator/.workbuddy/binaries/node/versions/22.22.2-3/node.exe
+NODE_BIN=/c/Users/Administrator/.workbuddy/binaries/node/versions/22.22.2-3
+PY=/c/Users/Administrator/.workbuddy/binaries/python/versions/3.13.12/python.exe
+CURL() { curl -s --noproxy '*' "$@"; }
+API=http://127.0.0.1:8080/api
+LOG=/tmp/drama-all
+
+rm -rf "$LOG"; mkdir -p "$LOG"
+RC_API=0; RC_UI=0
+
+cleanup() {
+  echo; echo "--- 清理进程 ---"
+  for p in "${BE_PID:-}" "${FE_PID:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done
+  sleep 1
+  for p in "${BE_PID:-}" "${FE_PID:-}"; do [ -n "$p" ] && kill -9 "$p" 2>/dev/null; done
+  echo "已清理"
+}
+trap cleanup EXIT
+
+unset SERVER__PORT SERVER_PORT
+unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy
+
+# ---------------------------------------------------------------- 起后端（demo 档）
+echo "=== 启动后端（demo 档）==="
+cd "$ROOT/drama-server"
+"$JAVA" -jar target/drama-server-1.0.0.jar --spring.profiles.active=demo --server.port=8080 > "$LOG/backend.log" 2>&1 &
+BE_PID=$!
+printf "等待就绪"
+for i in $(seq 1 90); do
+  CURL -o /dev/null -w '%{http_code}' "$API/plans" 2>/dev/null | grep -qE '200|401' && { echo " OK (${i}s)"; break; }
+  printf "."; sleep 1
+done
+if ! kill -0 "$BE_PID" 2>/dev/null; then echo; echo "后端已退出："; tail -30 "$LOG/backend.log"; exit 1; fi
+grep -E '\[demo\]|内核就绪|已加载 [0-9]+ 个插件' "$LOG/backend.log" | sed 's/^/  /' | tail -4
+cd "$ROOT"   # 上面为了 ./plugins 切到了 drama-server/，这里切回来（后续脚本路径都按仓库根算）
+
+# ---------------------------------------------------------------- ① API 全量扫荡
+echo
+echo "=== ① API 全量扫荡（前端 api/*.js 的每个调用）==="
+# demo 档下流水线能跑到 COMPLETED，所以带上 --with-pipeline 把 start / retry 也覆盖掉
+"$PY" "$ROOT/docs/verify-api-sweep.py" --with-pipeline 2>&1 | tee "$LOG/api-sweep.txt" | tail -30
+RC_API=${PIPESTATUS[0]}
+
+# ---------------------------------------------------------------- 起前端
+echo
+echo "=== 启动前端 dev server ==="
+(cd "$FRONTEND" && PATH="$NODE_BIN:$PATH" node node_modules/vite/bin/vite.js \
+  --host 127.0.0.1 --port 5173 > "$LOG/frontend.log" 2>&1) &
+FE_PID=$!
+printf "等待就绪"
+for i in $(seq 1 40); do
+  CURL -o /dev/null -w '%{http_code}' http://127.0.0.1:5173/ 2>/dev/null | grep -q 200 && { echo " OK (${i}s)"; break; }
+  printf "."; sleep 1
+done
+
+# ---------------------------------------------------------------- ② UI 逐页巡检
+echo
+echo "=== ② 前端真浏览器巡检（Edge headless，逐页打开）==="
+"$NODE" "$ROOT/docs/ui-sweep.mjs" --app http://127.0.0.1:5173 2>&1 | tee "$LOG/ui-sweep.txt" | tail -45
+RC_UI=${PIPESTATUS[0]}
+
+# ---------------------------------------------------------------- 汇总
+echo
+echo "============================================================"
+echo "  总验结果"
+echo "============================================================"
+[ "$RC_API" -eq 0 ] && echo "  ✔ API 全量扫荡：全绿" || echo "  ✘ API 全量扫荡：有失败（见 $LOG/api-sweep.txt）"
+[ "$RC_UI"  -eq 0 ] && echo "  ✔ 前端逐页巡检：全绿" || echo "  ✘ 前端逐页巡检：有问题页（见 $LOG/ui-sweep.txt）"
+echo "  日志目录：$LOG/"
+echo
+exit $([ "$RC_API" -eq 0 ] && [ "$RC_UI" -eq 0 ] && echo 0 || echo 1)

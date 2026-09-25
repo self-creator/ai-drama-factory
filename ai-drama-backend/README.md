@@ -1,0 +1,395 @@
+# AI 短剧自动化生成后端
+
+Java 21 + Spring Boot 3.3 + **PF4J 插件容器 + Cordis 响应式内核** + 事件驱动流水线。
+
+## 架构
+
+```
+┌─────────────────── drama-server（宿主） ───────────────────┐
+│  REST API ──► PipelineOrchestrator（虚拟线程，逐阶段推进）  │
+│        SCRIPT → COMPLIANCE → CHARACTER → STORYBOARD        │
+│             → IMAGE → VIDEO → TTS → BGM → SUBTITLE         │
+│             → COMPOSE → QUALITY                            │
+│        ：每个阶段前 ensureStageReady —— 缺依赖就在阶段边界熔断│
+│                    │ 发布领域事件（DramaEvents）             │
+│  监听器: 日志落库 / 状态回写 / 计费扣费 / 通知 / 预算告警    │
+│                                                            │
+│  ┌── Cordis 内核（com.drama.server.kernel）──────────────┐  │
+│  │ CapabilityCatalog：18 个能力接口 + 11 阶段 + 4 定时任务│  │
+│  │ DramaKernel：能力＝响应式 coeffect（provider 撤走→drain）│ │
+│  └───────────────────────────────────────────────────────┘  │
+│  PluginRegistry（PF4J JarPluginManager）                    │
+│      └── ./plugins/*.jar 热插拔（7 个插件）                  │
+└─────────────────────┬──────────────────────────────────────┘
+                      │ 只依赖 drama-plugin-api SPI
+   ┌──────────┬───────┴────────┬───────────────┬─────────────┐
+ mock-script  mock-media   mock-distribution  real-model   volc-ark
+ (剧本/角色/  (图/视频/TTS/ (分发/分析/翻译/   (硅基流动：   (火山方舟：
+  分镜)        合成)        平台文案)          真实生产)     文本/图/视频)
+                                              + market-source-plugin（市场看盘数据源）
+```
+
+- **插件化**：所有 AI 能力（编剧、合规、角色、分镜、文生图、图生视频、TTS、配乐、字幕、合成）都是插件。
+  server 只认 `drama-plugin-api` 中的能力接口，替换真实厂商时零改 server 代码。
+  **SPI 共 18 个**：生产/分析类 + 4 个运营类（`DistributionPlatform`、`AnalyticsProvider`、`Translator`、`ContentMetaGenerator`）
+  + `MarketDataProvider`（市场看盘数据源，SPI 化以便接第三方）。
+- **事件驱动**：阶段完成/失败、媒体产出、整剧终态、分发成功全部以 Spring 事件广播；
+  日志、状态回写、站内通知（UP-05）、预算告警（VG-08）、指标回传（DA）都是独立监听器，换 Kafka/RocketMQ 或加实时推送不影响业务。
+- **计费域刻意不进插件体系**（`com.drama.server.billing` + 7 张 `billing_*` 表）：它是平台自身的商业模式，
+  不该能被"摘掉一个插件"就给摘没了。
+
+## 模型层：三家平台 · 价格目录 · 智能选型
+
+已实际接入三家（口径完全不同，见 `/api/models/catalog` 的 `priceNotes`）：
+
+| 平台 | providerId | 计价口径 | 可直连 |
+|---|---|---|---|
+| 硅基流动 | `silflow` | 元/百万 token、元/张、元/**个**（视频）、元/千字符（TTS） | ✅ |
+| 火山方舟 | `volc-ark` | 元/百万 token（按输入长度分档）、元/张、视频按分辨率+时长折算 | ✅（TTS 需另配 key，故未实现） |
+| WorkBuddy | `workbuddy` | **积分倍率**（x0.00 ~ x1.62），官方不公开倍率换多少钱 | ❌ 无第三方端点，只能 Agent 交接 |
+
+**为什么需要"折算"**：三家的单位根本不可比（`元/个` vs `元/百万 token` vs `倍率`）。
+`ModelPriceCatalog` 把每条价格折算成一个标量 `estCostYuanPerCall`（一次调用约多少钱，按本项目典型用量），
+**只有它参与排序**；官方原样单价保留在 `priceYuan` 字段做溯源，且**每条都带 `sourceUrl`**（不接受"凭记忆写数字"）。
+
+**成本排序算法**（`ModelPrice.costRankKey()`）：
+
+```
+免费       → -1      （无条件置顶：免费意味着这次生产不产生任何费用，无所谓"再省一点"）
+已知单价   → 单价升序
+成本未知   → 1e9     （沉底：无法证明它比别家便宜，就不该挤掉一个算得清账的选项）
+同价       → 比 estLatencySec
+```
+
+**四种策略**：`COST_FIRST 成本优先` / `TIME_FIRST 时间优先` / `QUALITY_FIRST 质量优先` / `BALANCED 均衡`。
+
+```
+GET  /api/models/strategies   策略清单
+GET  /api/models/catalog      全量价格目录（按能力分组，含 cheapest / fastest）
+GET  /api/models/plan?strategy=COST_FIRST   生成方案（不落地，先看再决定）
+GET  /api/models/current      当前生效的选型与路由
+GET  /api/models/coverage     ★ 仍在用 mock 的能力清单 —— "为什么还有 mock 数据"的唯一权威答案
+POST /api/models/apply?strategy=…   （ADMIN）逐能力改内核路由，立即生效
+POST /api/models/reset              （ADMIN）取消选型，路由退回**启动态**
+POST /api/models/probe?providerId=&capability=  （ADMIN）★ 单能力连通性自检：真打一次最小请求
+```
+
+两个刻意的设计：
+
+1. **选型只考虑"真的可用"的平台**（白名单 `drama.model.available-providers`，默认只有启动 provider）。
+   插件只要放进 `plugins/` 就会注册，但没配 key 的平台一调用就 401 —— 让算法把它选出来比"没得选"更糟。
+2. **`reset` 不是"清空路由"**。清空会让剧本/图片/视频退回"按 order 兜底"，也就是**静默回落 mock**：
+   用户点了"重置"，产线从真模型变成假数据，而接口全绿、毫无报错。正确语义是回到"启动时
+   `drama.model.provider` 推导出来的路由"。
+
+## 用户与权限 / 数据分析 / 多平台分发 / 市场看盘 / 收入计费
+
+| 模块 | 能力 | 关键接口 |
+|---|---|---|
+| UP | 注册/登录（JWT+PBKDF2）、四角色 RBAC、团队邀请码、个人工作台、站内通知、使用统计账单、算力预算告警 | `/api/auth/*`、`/api/teams/*`、`/api/workspace`、`/api/notifications/*` |
+| DA | 播放/互动/付费指标快照、平台拆分、剧集排行、7 日趋势、逐场流失点、规则引擎优化建议、CSV 导出 | `/api/analytics/overview`、`/api/analytics/dramas/{id}/dropoff`、`/api/analytics/export` |
+| MD | 一键多语种（文案+整轨 SRT）、平台适配输出、平台文案生成、定时发布、矩阵账号、分发日志与状态机 | `/api/distributions/*`、`/api/accounts` |
+| MK | 市场看盘（拉取各平台畅销榜 → 题材/发行时间/获利窗口分析）+ **正反馈层**（自有发行每日观察 → 自我资产画像） | `/api/market/*`、`/api/market/own/*` |
+| BL | **三层收入**：订阅套餐 / 积分充值 / 插件生态分成；欠费在阶段边界停机 | `/api/plans`、`/api/credits/topup`、`/api/revenue`、`/api/earnings/settle` |
+
+- 演示账号（首次启动自动创建）：`admin/admin123`（管理员）、`editor/editor123`（编辑）、`reviewer/reviewer123`（审核员）。
+- **套餐赠送积分「每用户 × 每套餐」只发一次**：`POST /api/subscriptions` 的赠送是幂等的
+  （判据 = 账本里有没有该套餐的 `PLAN_GRANT` 流水），取消订阅、来回切换套餐都不会重复到账；
+  「已是当前套餐」的重复提交直接 no-op，不新建订阅行。前端用 `GET /api/subscriptions/plan-grants`
+  把已领过的套餐标出来。想再拿积分只能走充值。
+- **任何余额变动都必须落一条 `billing_credit_txn`**，包括注册赠送与管理后台建号——
+  绕过账本会立刻让 `GET /api/credits` 报 `balanced=false`（对账恒等式的设计压力）。
+- 分发插件 `mock-distribution-plugin` 提供抖音/快手/微信视频号/TikTok 四个 Mock 平台（约 8% 概率模拟限流失败以演示重试）。
+- 真实产物优先看**体积**：真视频 ~2.9MB、真配音 ~40KB；mock 时期的占位文件是 180 字节（假 mp4）/ 111 字节（假 mp3）。
+
+## 构建与运行
+
+需要 JDK 21 + Maven 3.9+。**打包一律带 `clean`**（见复盘 §2.6）。
+
+```bash
+mvn clean package -DskipTests
+
+# 插件 jar 必须显式拷到运行目录的 plugins/（mvn package 不会自动部署）
+cp plugins/*/target/*.jar drama-server/plugins/
+rm -f drama-server/plugins/original-*.jar     # ← 别漏：shading 前的原始 jar 没有 plugin.properties，PF4J 会报描述符缺失
+
+cd drama-server && java -jar target/drama-server-1.0.0.jar --server.port=8080
+```
+
+> `drama.plugins-dir: ./plugins` 相对**运行目录**，且 PF4J 只扫**根层**
+> ⇒ 必须在 `drama-server/` 下启动（仓库根目录启动会加载到 0 个插件）。
+
+### 两套配置通道（最容易踩的坑）
+
+| 通道 | 谁在读 | 写法 |
+|---|---|---|
+| Spring `@Value` | 宿主 | `--drama.model.provider=silflow` |
+| `System.getProperty` / 环境变量 | 插件（PF4J 独立 classloader **拿不到** Spring Environment） | `-Ddrama.model.ffmpeg-path=…` 或 `export FFMPEG_PATH=…` |
+
+**写错不报错，只会静默失效。** 典型后果：`--drama.model.ffmpeg-path=…` 被忽略 ⇒ ffmpeg 白装 ⇒
+**跑到最后一道 COMPOSE 才炸**（此时图/视频/配音的钱已经花完了）。
+
+### 切换到真实模型（硅基流动）
+
+```powershell
+ai-drama-backend\start-silflow.ps1 -Key sk-xxx     # 起后端(8080, provider=silflow) + 前端(5173)
+```
+
+一键脚本内置：`--drama.pipeline.lipsync-enabled=false`（必须关，否则 mock 口型会覆盖**真实视频**）、
+`-Ddrama.model.ffmpeg-path`、`-Ddrama.model.silflow.video-timeout-min`（默认 30 分钟；`Wan2.2-I2V-A14B`
+高峰期排队实测可 **>34 分钟**）。成功判据是日志出现：
+
+```
+[plugin] 模型层已切换真实 provider=silflow
+[kernel] 插件 drama.real-model 装载完成，登记能力 [ScriptGenerator:silflow, …, VideoComposer:silflow]
+```
+
+真实模式下**磁盘产物必须复验**——接口 200 / 状态 COMPLETED 都可能掩盖"没有声音的成片"：
+
+```bash
+bash docs/verify-compose-fix.sh      # 零成本：retry fromStage=COMPOSE，ffmpeg 探时长/音轨
+bash docs/verify-real-assets.sh      # ~2 积分：retry fromStage=TTS，验真实字幕时间轴/BGM/配音时长
+bash docs/verify-regression-sweep.sh # 零成本：以 provider=mock 串跑 7 个回归套件
+```
+
+## API 速览
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | /api/dramas | 创建剧集项目 `{title, theme, style, episodeCount, scenesPerEpisode}` |
+| POST | /api/dramas/{id}/start | 启动全流程生产（异步） |
+| POST | /api/dramas/{id}/retry?fromStage=VIDEO | 从失败阶段重试，已生成资产复用（`COMPOSE`/`TTS` 是低成本验收手段） |
+| GET  | /api/dramas/{id} | 项目状态（scriptJson/charactersJson 含完整剧本） |
+| GET  | /api/dramas/{id}/episodes | 分集 |
+| GET  | /api/dramas/{id}/episodes/{eid}/scenes | 分场（含图/视频/音频 URI） |
+| GET  | /api/dramas/{id}/assets | 全部媒体资产 |
+| GET  | /api/dramas/{id}/logs | 流水线执行日志 |
+| GET  | /api/dramas/{id}/progress | **实时进度**（排队位置/已等待），专用 `PROGRESS` 级别，不污染"完成"判定 |
+| GET  | /api/plugins | 已加载插件与能力清单 |
+| POST | /api/plugins/reload | 热重载插件（丢入新 jar 后调用，无需重启） |
+| GET  | /api/dramas/{id}/export/film/{eid} | 下载单集成片（mp4） |
+| GET  | /api/dramas/{id}/export/package | 整剧 ZIP 导出 |
+| GET  | /api/dramas/{id}/assets/{aid}/download | 单个媒体资产下载 |
+| GET/POST/PATCH/DELETE | /api/admin/users · /api/admin/teams · /api/admin/assets | 管理员 CRUD |
+
+## 如何接入真实 AI 能力（写一个新插件）
+
+1. 新建 Maven 模块，依赖 `drama-plugin-api`（provided）+ `pf4j`（provided）；
+2. `src/main/resources/plugin.properties` 写入 `plugin.id / plugin.class / plugin.version`；
+3. 实现你要替换的能力接口，加 `@org.pf4j.Extension` 注解；
+4. `mvn package` 后把 jar 放进 `drama-server/plugins/`，`POST /api/plugins/reload` 即刻生效。
+   多 provider 时用 `order()` 控制优先级（数值小者优先）；
+5. **不需要**手工维护任何"路由清单"——启动时由 `PluginRegistry` 从内核实际注册结果推导
+   （历史事故根因见复盘 §2.1）。新增能力后如未自动路由，`/api/models/coverage` 会明确告诉你。
+
+### ⚠ 插件扩展索引：`annotationProcessorPaths` 是"全有或全无"
+
+PF4J 靠编译期注解处理器 `org.pf4j.processor.ExtensionAnnotationProcessor`，把每个
+`@Extension` 类写进 `META-INF/extensions.idx`；**运行时没有这个索引文件，插件就"装载成功但登记 0 个能力"**
+（日志只剩 `已加载 N 个插件，内核登记能力 0 项`，不报错）。
+
+一旦父 POM 的 `maven-compiler-plugin` 里显式声明了 `annotationProcessorPaths`，
+javac 就**不再从 classpath 自动探测其它处理器**。所以：
+
+```xml
+<!-- 父 pom.xml：两个处理器都必须列全 -->
+<annotationProcessorPaths>
+  <path><groupId>org.projectlombok</groupId><artifactId>lombok</artifactId><version>${lombok.version}</version></path>
+  <path><groupId>org.pf4j</groupId><artifactId>pf4j</artifactId><version>${pf4j.version}</version></path>
+</annotationProcessorPaths>
+```
+
+另外，PF4J 要求 `@Extension` 的实现类**必须实现 `org.pf4j.ExtensionPoint`**——本项目的 18 个 SPI
+接口（`ScriptGenerator` 等）已全部 `extends ExtensionPoint`。若漏了，编译期会直接报
+`is not an extension (it doesn't implement ExtensionPoint)`。
+
+自检：`unzip -l plugins/mock-script-plugin/target/mock-script-plugin.jar | grep extensions.idx`，
+以及启动日志里的 `内核登记能力 N 项`（N 必须 > 0）。
+
+## 已知设计取舍
+
+- 存储用文件版 H2（`./data/drama.mv.db`），切 MySQL/PG 只改 datasource；当前演示环境用 PostgreSQL。
+- 事件为进程内 Spring 事件，跨进程/高并发时替换为 MQ（事件语义已收敛在 `DramaEvents`）。
+- 插件沙箱未做类加载隔离加固，内部场景建议仅加载可信 jar。
+- `costCents`（人工录入的真实成本，唯一进 ROI 的口径）与 `creditsConsumed`（计费域只读汇总的算力积分）
+  是两个口径，**不能混用**；成本缺失时 ROI 返回 `null` 而不是 0。
+
+---
+
+# 生产复盘归档（2026-09-21）
+
+> 一次真实跑批 + 反复重跑的过程中暴露出来的问题。**每一条都是"接口全绿、日志不报错，但产物是错的"**
+> ——这类问题比崩溃贵得多，因为只有当人肉看产物时才会发现。故全部归档于此，并按"根因 → 定式"归纳。
+
+## 一、结果层：产物是错的
+
+### 1.1 成片被截断，只有一条音轨（用户报障：「成品只用了一张图片和一个音频」）
+
+- **现象**：10 秒的剧集，成片只有 **2.00s / 24000Hz mono / 764KB**。
+- **根因**：`RealCompose` 两处叠加 —— ① 只取 `audios.get(0)`（第一条音轨）；② `-shortest` 以**最短流**为准，
+  1.85s 的配音把 10.12s 的视频砍断。
+- **定式**：`-shortest` + 多音轨 ⇒ **每条音轨都要 `-i` 并混入**，且需 `apad` 补无限长音频。
+  修后 **10.13s / 44100Hz stereo / 3 条音轨，2.97MB**。
+- **验收教训**：只看"状态 COMPLETED / 资产存在 / 接口 200"**全都会放过这个 bug**。必须 `ffmpeg -i` 探产物本身。
+
+### 1.2 付费生成的配音和 BGM 全部没进成片
+
+- **根因**：`withAudio` 命令里 BGM 路径**漏了 `-i`**，ffmpeg 把它当成**输出文件** ⇒
+  `Output file #0 does not contain any stream` ⇒ 主命令失败 ⇒ 静默降级为纯视频拼接。
+- **为什么长期没人发现**：降级日志是 **INFO** 级别。
+- **定式**：**凡"失败就降级"的路径，日志不能是 INFO。** 现在有音轨时混音失败**直接判定阶段失败**（可见、可重试）。
+
+### 1.3 mock 的"配乐"是 21 字节的假 mp3，"字幕"每句写死 3 秒
+
+- **现象**：界面上显示"配乐已生成""字幕已生成"，实际 BGM 是 21 字节文本文件、字幕时间轴与语音完全对不上。
+- **根因**：路由清单**硬编码**漏项（详见 §2.1），`BgmProvider` / `SubtitleGenerator` 静默回落 mock；
+  且字幕阶段把每句台词**硬写成 3000ms**（注释写着"与 Mock TTS 时长一致"），而真实 TTS 只用**字数估算**时长
+  ⇒ 两层猜测叠加。
+- **修法**：① 路由改为从内核实际注册结果自动推导；② TTS 产出后用 `ffmpeg -i` **实测时长**落库，
+  字幕时间轴按实测值累加（缺失才估算并**显式标注**"N 句为估算"）；③ 无曲库时 BGM 返回 `null` 并清掉残留 URI。
+
+## 二、机制层：为什么会发生
+
+### 2.1 ★ 最贵的一类：硬编码的注册清单 ⇒ 静默回落 mock
+
+- `PluginRegistry` 里维护过一份 `silflowCapabilities` 硬编码清单（8→10 项），必须与插件实际登记的能力**逐项对齐**。
+  **漏一项不会报错**，那一项只会悄悄回落 mock：产物变假、接口全绿、日志也看不出来。
+- **定式**：任何"能力 → provider"的映射都**必须从实际注册结果推导**，不能手写清单；
+  并且启动时把"仍在用 mock 的能力"打成 **WARN**（这是这类事故唯一有效的防线）。
+
+### 2.2 两套配置通道混用 ⇒ 静默失效
+
+- 插件在 PF4J 独立 classloader 里**拿不到 Spring Environment**，只能读 `System.getProperty`；
+  而 Spring Boot 的 `--key=value` **不会**变成 System property。
+- **实际后果**：启动命令写着 `--drama.model.ffmpeg-path=…`，被静默忽略，ffmpeg 白装，
+  **一路跑到最后一道 COMPOSE 才炸**；`video-timeout-min` 同样无效，超时一直按 15 分钟走。
+- **定式**：**"参数写错不报错"的配置比崩溃更贵** —— 它会挑你最花钱的时刻暴露。
+
+### 2.3 ProcessBuilder 管道死锁 ⇒ 阶段静默卡死十几分钟（本日最贵的坑）
+
+```java
+ProcessBuilder(cmd).redirectErrorStream(true)   // stderr 并进 stdout 管道
+p.waitFor(15, TimeUnit.MINUTES)                 // 却从不读这个管道
+```
+
+ffmpeg 每 0.5 秒输出一行进度，**写满 OS 管道缓冲区（约 64KB）后阻塞在 write 上**，`waitFor` 永远等不到退出。
+表现为：无错误日志、无超时、进程被环境回收后只剩一个卡在 `RUNNING` 的项目。
+
+- **为什么没在离线验证时复现**：手敲命令时习惯性接了 `| grep`，**管道被读掉了**。
+- **修法**：`redirectOutput(文件)` + `-nostats -loglevel error`。
+
+### 2.4 `.map(getter).findFirst()` 遇 null 元素抛 NPE
+
+- `DistributionService.resolveVideoUri` 里 `episodes.stream().map(Episode::getFilmUri).findFirst()`：
+  `findFirst()` 内部走 `Optional.of`，**不容忍 null** ⇒ 该集没有成片就 NPE。
+- **后果链**：NPE 无消息 ⇒ 手动发布返回 **HTTP 500**；异常没被兜住 ⇒ 状态不推进 ⇒
+  `publishDue` 定时任务**每 15 秒重试一次、永不停止**（日志刷屏 `[job] 定时发布失败: null`）；
+  作者写的 `videoUri == null → "成片不存在"` 友好分支沦为**死代码**。
+- **定式**：可能为 null 的字段进 stream 先 `.filter(Objects::nonNull)`；
+  **"会被定时任务反复捞起"的方法，除状态前置校验外必须全程 try 兜底并落终态** ——
+  停在中间态抛异常会被无限重试，比一次失败难发现得多。
+
+### 2.5 增量 `mvn package` 产出坏 jar
+
+- 症状极具误导性：应用能启动，但请求线程抛
+  `NoClassDefFoundError: ch/qos/logback/classic/spi/ThrowableProxy` → logback 卡死 → **所有请求 hang 且无日志**。
+- **定式**：**打包一律带 `clean`**；排障时别往业务代码上找。
+
+### 2.6 插件部署的两个手工步骤漏一个都不行
+
+- `mvn package` **不会**把插件 jar 部署到 `drama-server/plugins/`，必须手动 `cp`；
+- `cp plugins/*/target/*.jar` 会**一并拷进 `original-*.jar`**（shading 前的原始 jar，没有 `plugin.properties`）
+  ⇒ PF4J 报描述符缺失 ⇒ 必须删掉。
+
+### 2.7 前端：同一条消息里并行 Edit 同一文件会互相覆盖
+
+- 实测 3 个 Edit 只落地 1 个，另外两个**静默消失**（改动看起来"做了"，其实没做）。
+- **定式**：同文件的多次改动**串行**发送。
+
+### 2.8 项目永久卡在 RUNNING
+
+- 进程被杀后项目停在 `RUNNING`，而 `start()` 拒绝 `RUNNING`、界面只在 `FAILED` 才给重试入口
+  ⇒ **这个项目再也跑不起来**，只能手改库。
+- **修法**：启动自愈 `OrphanRunRecovery`，把遗留 `RUNNING` 收敛为 `FAILED`。
+
+## 三、体验层：用户看得见的问题
+
+### 3.1 导出成片 404
+
+- **根因**：axios 实例 `baseURL='/api'`，而下载函数传入的 URL 自带 `/api` 前缀 ⇒ 拼成 `/api/api/…`
+  （`NoResourceFoundException: No static resource api/api/…`）。
+- **修法**：`downloadFile` 里 `startsWith('/api/')` 就把 `baseURL` 置空 —— 一处修覆盖 5 个调用点。
+
+### 3.2 详情页"没数据"
+
+- 「生产队列」页签**永远空表**：后端 `/dramas/{id}/queue` 只返回 `{status,lastError,costCredits,episodes,projectId}`，
+  **没有 `stages`**，前端 `(q.stages||[]).map(...)` 必然为空 ⇒ 改为按 11 道工序本地补齐（与顶部步骤条同源）。
+- 工序条看不出进度：点 VIDEO 那一步会把 `?tab=assets&type=VIDEO` 写进 URL，刷新后资产页**只剩 VIDEO 过滤**
+  ⇒ 图已生成却显示空表。修法：资产表加 `#empty` 提示"X 资产尚未生成（流水线正在执行：Y）"。
+- 轮询从 `setInterval(loadAll,3000)`（无防重入、异常变 unhandled rejection）改为 **`setTimeout` 自适应**
+  （生产中用 3 秒、其余 8 秒）+ `loading` 防重入 + try/catch（失败只标顶部黄条，**保留上次数据不整页空白**）。
+
+### 3.3 分发平台列表里有两个一模一样的"抖音"
+
+- `/api/distributions/platforms` 原平铺 mock(4)+real(5)=9 条，且 mock 用 `wechat-channels`、real 用
+  `wechat_channels` ⇒ 同一平台算两个；前端以 platformId 作 `:key` ⇒ 下拉重复。
+- **修法**：按 platformId **归并**（复用发布时的选择规则，界面与实际发布同源），平台 ID 统一 `wechat_channels`。
+
+### 3.4 用户明确要求：把"排队时间"展示给用户
+
+- 硅基流动的视频模型高峰期排队可达 **>34 分钟**，而 `SilFlow.videoWait` 每 10 秒轮询**却不打日志**
+  ⇒ 日志安静十几分钟，用户以为卡死了。
+- **落地**：插件经 `ProgressReporter` 上报 → `StageProgressService`（内存快照 + 15s 节流落 `task_log`，
+  **专用 `PROGRESS` 级别**，不污染前端"完成"判定）→ `GET /api/dramas/{id}/progress` →
+  前端在步骤条下方与队列页签显示「排队中（队列位置 N）· 已等待 X 分 Y 秒」；
+  两帧上报之间用**本地秒针续走**，否则数字停住看着像卡死。
+
+## 四、用户明确的产品原则
+
+> 「**用兜底逻辑对用户体验不好**」
+
+这条原则已经贯彻到全链路，凡是"可能失败"的地方一律**显式失败**而不是静默降级：
+
+| 位置 | 行为 |
+|---|---|
+| 字幕文件缺失（`RealCompose`） | **抛异常**，而不是"跳过字幕照常出片"——静默降级正是这类问题长期没被发现的原因 |
+| 有音轨时混音失败 | **判定阶段失败**，而不是产出一个"没有声音的成片"还让任务 COMPLETED |
+| 合规检查 LLM 调用失败 | **抛异常**——把"未完成检查"当成"检查通过"是合规场景最危险的行为 |
+| 方舟图片/视频产物不是真媒体 | **抛异常**，不做"下下来就当成功了" |
+| 无 BGM 曲库 | 返回 `null` 并清掉残留 URI —— **宁可明确"没有"，不要静默"假的"** |
+
+## 五、回归门禁
+
+```bash
+bash docs/verify-regression-sweep.sh   # 零成本：provider=mock 串跑 11 项门禁
+```
+
+`verify-regression-sweep.sh` 覆盖（全部走 mock，不花积分）：
+
+| 门禁项 | 覆盖 | 期望 |
+|---|---|---|
+| 插件装载与能力登记 | 防 §2.1 硬编码清单 ⇒ 静默回落 mock | `登记能力 > 0`，且生产类能力含非 mock provider |
+| 内核需求单元 | 11 阶段 + 4 定时 = 15；能力接口 18 | 数字完全相等 |
+| 多 provider 路由 | 同名能力多 provider，按 `order()` 排序 | `ScriptGenerator: [silflow, volc-ark, mock-script]` |
+| 无数据不造假 | §3.2 / §3.4 | 无数据时 `hasData=false`，不画假曲线 |
+| 全链路 11 道工序 | mock 串跑 SCRIPT→SUBTITLE | 至少 9 道完成 |
+| 成片复验门 | §1.1 拒绝"没有声音的成片" | mock 无音轨 ⇒ COMPOSE **明确失败**（正确行为） |
+| 计费对账恒等式 | `余额 == Σ(IN) − Σ(OUT)` | `balanced=true` |
+
+另有两个按需验收脚本：
+
+```bash
+bash docs/verify-compose-fix.sh      # 零成本：retry fromStage=COMPOSE，ffmpeg 探产物时长/音轨
+bash docs/verify-real-assets.sh      # ~2 积分：retry fromStage=TTS，验真实字幕时间轴/BGM/配音时长
+```
+
+计费域单独的正/负向门禁（都跑在已启动的服务上，不重启）：
+
+```bash
+bash docs/verify-plan-grant-once.sh  # 首赠幂等：注册账本 + 首赠发放 + 重复/取消后重订不发 + 来回切换不涨
+bash docs/verify-demo-live.sh        # demo 档「只测不启」全链路冒烟（11 工序 COMPLETED + 成片音轨）
+NODE_PATH=<node_modules> node docs/ui-plan-picker.mjs   # 真浏览器点一遍「选套餐 → 点订阅」交互
+```
+
+> ⚠ 探产物**必须用 `ffmpeg -loglevel info`**：`Duration` / `Stream` / `Audio:` 全是 info 级，
+> 用 `-loglevel error` 会一条都不输出 ⇒ 时长恒 null、音轨恒 0，成片复验会对**每个真实成片**误判失败。

@@ -1,0 +1,79 @@
+server:
+  port: 8080
+  address: 127.0.0.1
+
+spring:
+  application:
+    name: ai-drama-backend
+  datasource:
+    # 默认 PostgreSQL（本机 18.6）。切回文件版 H2 只需换成下面注释掉的那几行
+    # （README：切 MySQL/PG 只改 datasource）。
+    url: jdbc:postgresql://localhost:5432/ai_drama
+    username: postgres
+    # 默认值仅供本机开发；生产/共享环境请用 DB_PASSWORD 环境变量覆盖，勿把真实口令提交进仓库
+    password: ${DB_PASSWORD:Pg735415@dsoft}
+    driver-class-name: org.postgresql.Driver
+    # url: jdbc:h2:file:./data/drama;AUTO_SERVER=TRUE
+    # username: sa
+    # password: ""
+    # driver-class-name: org.h2.Driver
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+    properties:
+      hibernate:
+        format_sql: false
+        jdbc:
+          time_zone: Asia/Shanghai
+  jackson:
+    default-property-inclusion: non_null
+    serialization:
+      write-dates-as-timestamps: false
+  servlet:
+    multipart:
+      max-file-size: 200MB
+      max-request-size: 200MB
+
+drama:
+  # 插件目录：相对**运行目录**，且 PF4J 只扫根层
+  # ⇒ 必须在 drama-server/ 下启动（仓库根目录启动会加载到 0 个插件）
+  plugins-dir: ./plugins
+  data-dir: ./data
+  model:
+    # 启动 provider：推导出"启动态路由"。mock 时为 mock-media / mock-script …
+    provider: mock
+    # 只有白名单内的平台才参与智能选型——没配 key 的平台一调用就 401，
+    # 让算法把它选出来比"没得选"更糟
+    available-providers: mock
+    silflow:
+      base-url: https://api.siliconflow.cn/v1
+      api-key: ""
+      video-timeout-min: 30
+    ark:
+      base-url: https://ark.cn-beijing.volces.com/api/v3
+      api-key: ""
+    ffmpeg-path: ""
+  pipeline:
+    # 真实模式下必须关：否则 mock 口型会覆盖真实视频
+    lipsync-enabled: false
+    video-concurrency: 2
+    tts-concurrency: 8
+    quality-max-retry: 1
+  auth:
+    jwt-secret: change-me-in-production-please-32bytes-min
+    jwt-ttl-hours: 72
+  billing:
+    # 欠费在阶段边界停机（不是"跑完再算账"）
+    min-credits-to-start: 1
+
+logging:
+  level:
+    root: INFO
+    com.drama: INFO
+    # PROGRESS 是专用级别：进度上报走它，**不污染**前端对"完成"的判定
+    com.drama.server.progress: INFO
+    org.pf4j: INFO
+    org.hibernate.SQL: WARN
+  pattern:
+    console: "%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} %5p %pid --- [%15.15t] %-40.40logger{39} : %m%n"

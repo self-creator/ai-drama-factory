@@ -1,0 +1,38 @@
+# =============================================================================
+# demo 档：给"把全部流程跑通做演示 / 联调"用的**隔离环境**
+#   激活方式：--spring.profiles.active=demo     （推荐用 docs/start-demo.sh）
+#
+# 与默认档的差异：
+#   1. 独立命名空间 demo —— 表全部建在 PostgreSQL 的 demo schema 里，
+#      与 public 下的真实数据**零重叠**，想重置一条 DROP SCHEMA demo CASCADE 即可
+#   2. 独立产物目录 ./data-demo —— 成片/图片/配音与默认档物理隔离
+#   3. mock 合成器产出**带音轨**的小成片 —— 11 道工序能一路跑到 COMPLETED
+#      （默认档的 mock 无音轨，会被 §1.1 成片复验门按设计拒绝）
+#
+# 第 3 点靠 DemoProfileConfig（@Profile("demo") 的 Bean）把 drama.demo.synth-media=true
+# 桥接给插件：插件在 PF4J 独立 classloader 里**读不到 Spring Environment**，写在 yml 里它看不见（复盘 §2.2）。
+#
+# 想要**完全独立的数据库**（而不是同库不同 schema）时，把下面 url 换成
+#   jdbc:postgresql://localhost:5432/ai_drama_demo
+# 并先建库：createdb -h 127.0.0.1 -U postgres ai_drama_demo
+# （schema.sql 里的 CREATE SCHEMA 可留着，在独立库里建个同名 schema 也无害）
+# =============================================================================
+
+spring:
+  datasource:
+    # currentSchema=demo：连接的默认搜索路径指向 demo，Hibernate 的建表/查询都落在 demo
+    url: jdbc:postgresql://localhost:5432/ai_drama?currentSchema=demo
+  jpa:
+    properties:
+      hibernate:
+        # 让 Hibernate 生成 demo.xxx 的限定名（否则 ddl-auto 会往 public 建表）
+        default_schema: demo
+  sql:
+    init:
+      # 只在 demo 档开启；默认档不受影响
+      mode: always
+      schema-locations: classpath:demo-schema.sql
+
+drama:
+  # 演示档产物单独存放：./data-demo（相对运行目录 drama-server/）
+  data-dir: ./data-demo

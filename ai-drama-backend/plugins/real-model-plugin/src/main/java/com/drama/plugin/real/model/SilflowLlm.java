@@ -1,0 +1,217 @@
+package com.drama.plugin.real.model;
+
+import com.drama.plugin.api.PluginContext;
+import com.drama.plugin.api.util.Json;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 对话补全（chat/completions）封装。
+ *
+ * <p>被剧本/合规/角色/分镜四处复用：它们的差别只在提示词与解析，不该各写一遍 HTTP。
+ */
+final class SilflowLlm {
+
+    /** 默认模型；可由 {@code drama.model.silflow.llm} 覆盖。 */
+    private static final String DEFAULT_MODEL = "Qwen/Qwen2.5-72B-Instruct";
+    private static final Duration TIMEOUT = Duration.ofMinutes(5);
+
+    private SilflowLlm() {
+    }
+
+    static String model(PluginContext ctx) {
+        return ctx.config("drama.model.silflow.llm", "SILFLOW_LLM", DEFAULT_MODEL);
+    }
+
+    /**
+     * 发起一次对话补全，返回助手消息文本。
+     *
+     * @param systemPrompt 系统提示词
+     * @param userPrompt   用户提示词
+     */
+    static String chat(PluginContext ctx, String systemPrompt, String userPrompt) {
+        SilflowClient client = new SilflowClient(ctx);
+        String body = Json.write(Map.of(
+                "model", model(ctx),
+                "messages", List.of(
+                        Map.of("role", "system", "content", systemPrompt),
+                        Map.of("role", "user", "content", userPrompt)),
+                "temperature", 0.7,
+                "stream", false));
+
+        String resp = client.postJson("/chat/completions", body, TIMEOUT);
+        return extractContent(resp);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static String extractContent(String respJson) {
+        Object root = Json.read(respJson);
+        if (!(root instanceof Map)) {
+            throw new IllegalStateException("silflow LLM 响应不是 JSON 对象：" + truncate(respJson));
+        }
+        Object choices = ((Map<String, Object>) root).get("choices");
+        if (!(choices instanceof List) || ((List<?>) choices).isEmpty()) {
+            throw new IllegalStateException("silflow LLM 响应缺少 choices：" + truncate(respJson));
+        }
+        Object first = ((List<?>) choices).get(0);
+        if (!(first instanceof Map)) {
+            throw new IllegalStateException("silflow LLM choices[0] 不是对象");
+        }
+        Object message = ((Map<String, Object>) first).get("message");
+        if (!(message instanceof Map)) {
+            throw new IllegalStateException("silflow LLM choices[0].message 缺失");
+        }
+        Object content = ((Map<String, Object>) message).get("content");
+        if (content == null) {
+            throw new IllegalStateException("silflow LLM 返回空内容");
+        }
+        return String.valueOf(content);
+    }
+
+    /**
+     * 从 LLM 输出里抠出 JSON。
+     *
+     * <p>模型经常把 JSON 包在 ```json 代码块里，或在前后加解释性文字。
+     * 直接 {@code Json.read} 会失败，所以这里做一次"抓第一个平衡的 { }"的容错。
+     */
+    static String extractJson(String text) {
+        if (text == null) {
+            return "{}";
+        }
+        String s = text.trim();
+        int fence = s.indexOf("```");
+        if (fence >= 0) {
+            int start = s.indexOf('\n', fence);
+            int end = s.indexOf("```", start + 1);
+            if (start > 0 && end > start) {
+                s = s.substring(start + 1, end).trim();
+                // 去掉可能的 json 语言标注残留
+                if (s.startsWith("json")) {
+                    s = s.substring(4).trim();
+                }
+            }
+        }
+        int open = s.indexOf('{');
+        if (open < 0) {
+            return "{}";
+        }
+        int depth = 0;
+        boolean inStr = false;
+        boolean esc = false;
+        for (int i = open; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (esc) {
+                esc = false;
+                continue;
+            }
+            if (c == '\\') {
+                esc = true;
+                continue;
+            }
+            if (c == '"') {
+                inStr = !inStr;
+                continue;
+            }
+            if (inStr) {
+                continue;
+            }
+            if (c == '{') {
+                depth++;
+            } else if (c == '}') {
+                depth--;
+                if (depth == 0) {
+                    return s.substring(open, i + 1);
+                }
+            }
+        }
+        // 不完整时退回原文，让上层报错时能看到真实内容
+        return s.substring(open);
+    }
+
+    /**
+     * 从 LLM 输出里抠出 JSON 数组（角色设定这类顶层为数组的产出用）。
+     *
+     * <p>与 {@link #extractJson} 同样处理 ```json 代码块与前置说明文字，
+     * 但按 {@code [ ]} 找平衡区间。
+     */
+    static String extractJsonArray(String text) {
+        String s = text == null ? "" : text.trim();
+        int fence = s.indexOf("```");
+        if (fence >= 0) {
+            int start = s.indexOf('\n', fence);
+            int end = s.indexOf("```", start + 1);
+            if (start > 0 && end > start) {
+                s = s.substring(start + 1, end).trim();
+                if (s.startsWith("json")) {
+                    s = s.substring(4).trim();
+                }
+            }
+        }
+        int open = s.indexOf('[');
+        if (open < 0) {
+            return "[]";
+        }
+        int depth = 0;
+        boolean inStr = false;
+        boolean esc = false;
+        for (int i = open; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (esc) {
+                esc = false;
+                continue;
+            }
+            if (c == '\\') {
+                esc = true;
+                continue;
+            }
+            if (c == '"') {
+                inStr = !inStr;
+                continue;
+            }
+            if (inStr) {
+                continue;
+            }
+            if (c == '[') {
+                depth++;
+            } else if (c == ']') {
+                depth--;
+                if (depth == 0) {
+                    return s.substring(open, i + 1);
+                }
+            }
+        }
+        return s.substring(open);
+    }
+
+    static List<String> strings(Object o) {
+        List<String> out = new ArrayList<>();
+        if (o instanceof List) {
+            for (Object e : (List<?>) o) {
+                if (e != null) {
+                    out.add(String.valueOf(e));
+                }
+            }
+        }
+        return out;
+    }
+
+    static Map<String, Object> objectOf(Object o) {
+        if (o instanceof Map) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> m = (Map<String, Object>) o;
+            return m;
+        }
+        return new LinkedHashMap<>();
+    }
+
+    private static String truncate(String s) {
+        if (s == null) {
+            return "(空)";
+        }
+        return s.length() <= 400 ? s : s.substring(0, 400) + "…";
+    }
+}

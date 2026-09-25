@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.drama</groupId>
+        <artifactId>ai-drama-backend</artifactId>
+        <version>1.0.0</version>
+    </parent>
+
+    <artifactId>drama-plugin-api</artifactId>
+    <name>drama-plugin-api</name>
+    <description>插件 SPI：18 个能力接口 + 阶段契约 + 共享 DTO。零 Spring 依赖，插件只认这一层。</description>
+
+    <dependencies>
+        <!-- 只依赖 PF4J 的 Extension 注解入口，故 provided：宿主会提供 -->
+        <dependency>
+            <groupId>org.pf4j</groupId>
+            <artifactId>pf4j</artifactId>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <scope>provided</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <!-- SPI 是契约层，不 shade、不打薄 -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
+</project>
