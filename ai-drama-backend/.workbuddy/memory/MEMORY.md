@@ -67,3 +67,20 @@
 - **demo 档**（`--spring.profiles.active=demo`）：PG `demo` schema + `./data-demo/`，
   mock 合成带音轨 mp4 ⇒ 11 工序跑到 COMPLETED。配置见 `application-demo.yml`。
   重置：`DROP SCHEMA demo CASCADE;` + 删 `drama-server/data-demo/`。
+
+## Git 仓库与远程备份
+- **仓库根是 `D:/project/code`（不是 `ai-drama-backend/`）**：前端在平级的 `../ai-drama-frontend`，
+  一个仓库同时管住前后端。首次提交 262 文件 / 28882 行 / 1.06 MB 纯源码。
+- 仓库级配置已写死：`core.quotepath=false`（中文文件名正常显示）、`core.autocrlf=false`
+  （**否则 `docs/*.sh` 被转成 CRLF 后跑不起来**）。
+- 忽略清单：`.tools/`(317MB 工具包)、`**/target/`、`node_modules/`、`data/`、`data-demo/`、
+  `drama-server/plugins/`(构建产物)、`PG密码.txt`、`apache-maven-3.9.16/`、`repository/`、`cordis4j/`。
+- **推 GitHub 前必须先配**（否则报 `CRYPT_E_NO_REVOCATION_CHECK`）：
+  `git config http.sslBackend schannel && git config http.schannelCheckRevoke false`，
+  `http.sslVerify` 保持 true。**前提是 Steam++ 在运行**——它占 80/443 做反代，
+  hosts 劫持块由它维护，**不要删**（删了它自己写回，且没它反代 GitHub 反而完全不通）。
+- `application.yml` 的库口令已改为 `${DB_PASSWORD:Pg735415@dsoft}`。
+
+## .gitignore 铁律
+- **.gitignore 不支持行尾注释**：写成 `path/   # 说明` 会把整行（含注释）当作匹配模式，
+  **静默漏文件**。注释必须独占一行。（踩过：7 个插件 jar 因此漏进暂存区。）
