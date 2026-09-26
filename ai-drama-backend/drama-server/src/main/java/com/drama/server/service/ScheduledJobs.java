@@ -1,8 +1,10 @@
 package com.drama.server.service;
 
+import com.drama.server.analytics.AnalyticsSyncService;
 import com.drama.server.distribution.DistributionService;
 import com.drama.server.kernel.CapabilityCatalog;
 import com.drama.server.kernel.DramaKernel;
+import com.drama.server.market.MarketCollectService;
 import com.drama.server.model.entity.DistributionRecord;
 import com.drama.server.repo.DistributionRecordRepository;
 import org.slf4j.Logger;
@@ -32,14 +34,20 @@ public class ScheduledJobs {
     private final CapabilityCatalog catalog;
     private final DistributionRecordRepository recordRepo;
     private final DistributionService distributionService;
+    private final MarketCollectService marketCollectService;
+    private final AnalyticsSyncService analyticsSyncService;
 
     public ScheduledJobs(DramaKernel kernel, CapabilityCatalog catalog,
                          DistributionRecordRepository recordRepo,
-                         DistributionService distributionService) {
+                         DistributionService distributionService,
+                         MarketCollectService marketCollectService,
+                         AnalyticsSyncService analyticsSyncService) {
         this.kernel = kernel;
         this.catalog = catalog;
         this.recordRepo = recordRepo;
         this.distributionService = distributionService;
+        this.marketCollectService = marketCollectService;
+        this.analyticsSyncService = analyticsSyncService;
     }
 
     /**
@@ -87,7 +95,15 @@ public class ScheduledJobs {
         }
     }
 
-    /** 指标回传：把各平台指标拉回来落快照（由 AnalyticsProvider 提供）。 */
+    /**
+     * 指标回传：把各平台指标拉回来落快照（由 AnalyticsProvider 提供）。
+     *
+     * <p>★ 修复记录：原实现只 {@code log.info("provider=… 已触发")} 就结束了 ——
+     * 从不调用 {@code fetchMetrics}、也不写库，于是 {@code analytics_snapshot} 恒为 0 行、
+     * 数据分析页永远空。与 {@link #marketCollect()} 的旧 bug 是同一形态：
+     * 名字叫"同步"，实际只打了个招呼。现在真正调用 {@link AnalyticsSyncService} 并把
+     * 结果（项目数/快照数/来源）落日志；失败走 catch，不吞异常。
+     */
     @Scheduled(cron = "0 0 */2 * * *")
     public void syncMetrics() {
         if (!kernel.isJobActive(CapabilityCatalog.JobKey.SYNC_METRICS)) {
@@ -95,22 +111,49 @@ public class ScheduledJobs {
             return;
         }
         try {
-            kernel.activeProvider(com.drama.plugin.api.Capability.ANALYTICS_PROVIDER).ifPresent(p ->
-                    log.info("[job] 指标回传：provider={} 已触发", p.getClass().getSimpleName()));
+            var reports = analyticsSyncService.syncAll();
+            long ok = reports.stream().filter(r -> r.ok()).count();
+            int snapshots = reports.stream().mapToInt(r -> r.snapshots()).sum();
+            int dropoffs = reports.stream().mapToInt(r -> r.dropoffs()).sum();
+            String providers = reports.stream()
+                    .map(r -> r.providerId()).filter(java.util.Objects::nonNull)
+                    .distinct().reduce((a, b) -> a + "," + b).orElse("无");
+            log.info("[job] 指标回传完成：{}/{} 个项目成功，快照 {} 条、逐场流失 {} 条，来源={}",
+                    ok, reports.size(), snapshots, dropoffs, providers);
+            if (ok == 0 && !reports.isEmpty()) {
+                log.error("[job] 指标回传全部失败，首个原因: {}", reports.get(0).error());
+            }
         } catch (RuntimeException e) {
             log.error("[job] 指标回传失败: {}", e.getMessage(), e);
         }
     }
 
-    /** 市场看盘采集：由 MarketDataProvider 提供（manual / seed-demo / http-json）。 */
-    @Scheduled(cron = "0 30 6 * * *")
+    /**
+     * 市场看盘采集（每日雷达）：由 MarketDataProvider 提供。
+     *
+     * <p>可用数据源按 order 优先级：{@code http-json}(100，需配置) → {@code hongguo}(200，红果公开榜)
+     * → {@code manual}(500，人工 JSON) → {@code seed-demo}(900，演示种子，默认不兜底)。
+     *
+     * <p>★ 修复记录：原实现只 {@code log.info("可用数据源 {}")} 就结束了 —— 采集链路因此
+     * 永远停在"表里 0 行"。现在真正调用 {@link MarketCollectService} 并把结果（条数/来源）
+     * 落日志；失败走 catch，不吞异常。
+     */
+    @Scheduled(cron = "${drama.market.collect.cron:0 30 6 * * *}")
     public void marketCollect() {
         if (!kernel.isJobActive(CapabilityCatalog.JobKey.MARKET_COLLECT)) {
             log.debug("[job] marketCollect 未激活（缺少 MarketDataProvider），跳过");
             return;
         }
-        log.info("[job] 市场看盘采集：可用数据源 {}",
-                kernel.providerIds(com.drama.plugin.api.Capability.MARKET_DATA_PROVIDER));
+        try {
+            MarketCollectService.CollectReport report = marketCollectService.collectToday();
+            log.info("[job] 市场看盘采集完成: {}", report.summary());
+            if (report.usedSeed()) {
+                log.warn("[job] 本次市场数据来自**演示种子**（非真实榜单）；"
+                        + "请配置 http-json 授权源或检查红果源是否可用");
+            }
+        } catch (RuntimeException e) {
+            log.error("[job] 市场看盘采集失败: {}", e.getMessage(), e);
+        }
     }
 
     /** 自有发行每日观察（正反馈层）。 */

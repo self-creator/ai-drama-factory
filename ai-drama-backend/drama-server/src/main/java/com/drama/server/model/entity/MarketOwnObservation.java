@@ -65,6 +65,16 @@ public class MarketOwnObservation {
     @Column(length = 16)
     private String confidence;
 
+    /**
+     * 数据来源：{@code MANUAL}（人手工录入的真实观察）或 {@code DEMO_SEED}（demo 档播种的模拟数据）。
+     *
+     * <p>必须有这个字段：自有观察是**唯一进 ROI 的口径**，"编的 ROI" 一旦和"量到的 ROI"
+     * 混在一张表里，就再也分不出下一步该按哪个题材下注——那正是这张表存在的意义所在。
+     * 界面上按它打「演示」标签。
+     */
+    @Column(length = 16)
+    private String source;
+
     @JdbcTypeCode(SqlTypes.LONGVARCHAR)
     @Column(columnDefinition = "text")
     private String notes;
@@ -85,5 +95,10 @@ public class MarketOwnObservation {
             return null;
         }
         return (revenueCents - costCents) / (double) costCents;
+    }
+
+    /** 是否为播种的演示数据（见 {@link #source}）。 */
+    public boolean isDemo() {
+        return "DEMO_SEED".equals(source);
     }
 }

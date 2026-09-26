@@ -17,6 +17,21 @@
     <el-empty v-if="!projectId" description="请先选择一个剧目" />
 
     <template v-else>
+      <!-- 数据来源必须先说：这一页的数字会被当成"量到的"读，不标来源就等于把模拟值当真值用 -->
+      <el-alert
+        v-if="overview?.isMock"
+        type="warning"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 16px"
+        title="当前指标来自模拟数据源（非平台真实回传）"
+      >
+        <template #default>
+          数据源：{{ (overview.providers || []).join('、') }}。这些数字由插件按剧目确定性生成，
+          用于打通链路与演示，<b>不可作为投放决策依据</b>；接上真实埋点源后此提示会自动消失。
+        </template>
+      </el-alert>
+
       <!-- 全局概览 -->
       <el-row :gutter="12" class="stat-row">
         <el-col :span="6">

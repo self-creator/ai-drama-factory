@@ -19,14 +19,16 @@ Java 21 + Spring Boot 3.3 + **PF4J 插件容器 + Cordis 响应式内核** + 事
 │  │ DramaKernel：能力＝响应式 coeffect（provider 撤走→drain）│ │
 │  └───────────────────────────────────────────────────────┘  │
 │  PluginRegistry（PF4J JarPluginManager）                    │
-│      └── ./plugins/*.jar 热插拔（9 个插件）                  │
+│      └── ./plugins/*.jar 热插拔（10 个插件）                 │
 └─────────────────────┬──────────────────────────────────────┘
                       │ 只依赖 drama-plugin-api SPI
    ┌──────────┬───────┴────────┬───────────────┬─────────────┐
  mock-script  mock-media   mock-distribution  real-model   volc-ark
- (剧本/角色/  (图/视频/TTS/ (分发/分析/翻译/   (硅基流动：   (火山方舟：
-  分镜)        合成)        平台文案)          真实生产)     文本/图/视频)
+ (剧本/角色/  (图/视频/TTS/ (分发/平台文案)     (硅基流动：   (火山方舟：
+  分镜)        合成)                          真实生产)     文本/图/视频)
+                                              + real-distribution-plugin（真实分发）
                                               + market-source-plugin（市场看盘数据源）
+                                              + mock-analytics-plugin（模拟指标回传）
                                               + local-media-plugin（本地：BGM/字幕/技术质检）
                                               + agent-bridge-plugin（WorkBuddy 交接通道）
 ```
@@ -212,10 +214,14 @@ bash docs/verify-workbuddy-bridge.sh                            # 33 项门禁
 | 模块 | 能力 | 关键接口 |
 |---|---|---|
 | UP | 注册/登录（JWT+PBKDF2）、四角色 RBAC、团队邀请码、个人工作台、站内通知、使用统计账单、算力预算告警 | `/api/auth/*`、`/api/teams/*`、`/api/workspace`、`/api/notifications/*` |
-| DA | 播放/互动/付费指标快照、平台拆分、剧集排行、7 日趋势、逐场流失点、规则引擎优化建议、CSV 导出 | `/api/analytics/overview`、`/api/analytics/dramas/{id}/dropoff`、`/api/analytics/export` |
+| DA | 播放/互动/付费指标快照、平台拆分、剧集排行、7 日趋势、逐场流失点、规则引擎优化建议、CSV 导出 | `/api/analytics/overview`、`/api/analytics/dramas/{id}/dropoff`、`/api/analytics/export`、`POST /api/analytics/sync` |
 | MD | 一键多语种（文案+整轨 SRT）、平台适配输出、平台文案生成、定时发布、矩阵账号、分发日志与状态机 | `/api/distributions/*`、`/api/accounts` |
 | MK | 市场看盘（拉取各平台畅销榜 → 题材/发行时间/获利窗口分析）+ **正反馈层**（自有发行每日观察 → 自我资产画像） | `/api/market/*`、`/api/market/own/*` |
 | BL | **三层收入**：订阅套餐 / 积分充值 / 插件生态分成；欠费在阶段边界停机 | `/api/plans`、`/api/credits/topup`、`/api/revenue`、`/api/earnings/settle` |
+
+> **数据来源必须可辨认**。指标快照带 `source`（`MANUAL` / `DEMO_SEED`）与 provider 名单，
+> 接口透出 `providers` / `isMock` / `demoSamples`；自有观察打「演示」标签。
+> 演算出来的数字与量出来的数字混在一起算 ROI，等于把"编的"当"量到的"用 —— 见 §2.13。
 
 - 演示账号（首次启动自动创建）：`admin/admin123`（管理员）、`editor/editor123`（编辑）、`reviewer/reviewer123`（审核员）。
 - **套餐赠送积分「每用户 × 每套餐」只发一次**：`POST /api/subscriptions` 的赠送是幂等的
@@ -241,7 +247,7 @@ bash docs/verify-workbuddy-bridge.sh                            # 33 项门禁
 mvn clean package -DskipTests
 
 # 插件 jar **由构建自动拷到 drama-server/plugins/**：
-# 9 个插件 pom 各带一个 maven-resources-plugin:copy-resources（phase=package，
+# 10 个插件 pom 各带一个 maven-resources-plugin:copy-resources（phase=package，
 # outputDirectory 指到 drama-server/plugins，<overwrite>true</overwrite> 必须显式写——
 # 默认 false 正是"改了插件代码完全没生效"那个坑）。
 # 它只拷 ${finalName}.jar，所以 shading 产生的 original-*.jar 不会混进去。
@@ -719,6 +725,109 @@ double latPart = Math.min(p.latencyKey() == Integer.MAX_VALUE ? 60 : p.latencyKe
   ——也就是说，那个档位下的演示链路会卡 15 分钟，而 `/api/models/coverage` 一声不吭。
   ⇒ **换回默认档（`available-providers=mock`）后 11 项全过。** 这个坑已写进两条门禁的头部说明。
 
+### 2.12 ★ 市场调研注水管道"接错线"：写进了零调用点的死方法
+
+**症状**：市场看盘补全后（采集/落库/雷达/偏好接口全通），建项目跑流水线，
+剧本阶段日志白纸黑字写着 `剧本 1 集 × 2 场（mock） · 无市场参考`
+—— 榜单在库里 36 条、`/api/market/preference` 返回 `available=true`、插件也确实
+`request.marketContext()` 了，但**插件读到 null**。
+
+**根因**：请求组装有**两条路径**，我把注入写进了**没有调用点的那条**。
+
+| 路径 | 谁在用 | 状态 |
+|---|---|---|
+| `PipelineOrchestrator.buildRequest(...)` | **零调用点** | 我把市场注入写在这 ← 编译通过、静态门禁全绿、**从未执行** |
+| `RequestFactory.build(...)`（静态工厂） | 11 个 `StageHandler` **全部**经由它 | 真正在跑的路径 |
+
+`RequestFactory` 是 `public final` 静态工厂（处理器不能反向依赖编排器，否则成环），
+注入必须放这里；它拿不到 Spring 容器，所以市场文本由编排器在**流水线启动时**取一次、
+放进 `PipelineContext.marketContext`，再由工厂读出写进 `StageRequest.MARKET_CONTEXT_KEY`。
+
+**为什么它藏得住**（三层都不报错）：
+1. 那个死方法是 `public` 且**编译通过** —— Java 不会告诉你"没人调用他"；
+2. 注入键名 `MARKET_CONTEXT_KEY` 在那条路径上也出现过，**静态 grep 门禁照样绿**；
+3. 插件读不到就按约定"本次无市场参考"处理 —— 这是**正确的降级**，所以运行期也只是一句平淡的日志。
+
+**教训**：**静态断言只能证明"代码写在某处"，证明不了"它在跑"**。
+唯一的破局办法是**端到端跑一次并从插件自己的日志里取证据**。
+
+**修法与防回归**（三条一起，缺一条就会复发）：
+- 删除死方法 `buildRequest`，交付**唯一收口**的 `RequestFactory.build`；
+- `verify-market-radar.sh` 第 6 节把契约断言从 `PipelineOrchestrator` 改指 `RequestFactory`，
+  并新增两条防回归：**请求组装点必须唯一**（编排器 0 处 / 工厂 1 处）、
+  **市场摘要必须真的写进 `PipelineContext`**；
+- 同门禁新增**第 7 节端到端**：真建一个项目跑一遍，从插件写的日志里断言含 `已载入市场参考`。
+
+**可证伪性**：`.run/falsify-gate.sh` 第 F 节把**真实回放的坏日志**（`· 无市场参考`，
+就是从死方法版本跑出来的那一行）反打第 7 节断言 —— 必须判红；
+第 G 节用一份假的"第二个组装点"反打唯一性断言。**自检 10/10**。
+⚠ 一个 `grep -c` 陷阱：它无匹配时**打印 `0` 但退出码为 1**，若写成
+`$(grep -c … || echo 0)` 会得到两行 `0`，导致 `[ "$x" = "0" ]` 恒假 —— 已在脚本里注明。
+
+**实测证据**（`server-market.log`，同一项目三行连读）：
+```
+[pipeline] 项目 … 已载入市场调研上下文（166 字），将在剧本生成阶段注入
+[pipeline] 阶段[剧本生成]完成: provider=mock-script, 剧本 1 集 × 2 场（mock） · 已载入市场参考
+```
+
+### 2.13 ★ 三条链路"写好了但没接线"：接口全绿，表是空的
+
+**症状**：用户问「数据分析怎么没有模拟数据，是不是没打通」。全站接口探针一打，
+**9 个空接口横跨 3 个页面**，库里两张表干脆是 0 行。
+
+| 页面 | 空接口 | 库里对应 |
+|---|---|---|
+| 数据分析 | overview / trend / dropoff / platforms / global（5 个） | `analytics_snapshot`、`analytics_dropoff` **0 行** |
+| 订阅与计费 | `/credits/usage`、`/revenue` | `billing_stage_charge` **0 行** |
+| 市场看盘 | `/market/own`、`/own/roi` | `market_own_observation` 0 行（本就靠人工录入） |
+
+三个页面是**同一个病**，也是本项目反复出现的那个定式（§2.1 / §2.2 / §2.12）：
+**「代码写好了但没接线」—— 不报错，只是永远不产出。**
+
+**缺陷一：`AnalyticsProvider` 零实现 + `syncMetrics()` 是空壳。**
+`ScheduledJobs.syncMetrics()` 原文只 `log.info` 一行就 return —— 从不调 `fetchMetrics`、从不写表。
+表永远 0 行、接口永远 200、日志看着完全正常。这与更早修过的 `marketCollect()` 是同一个 bug
+（那段注释里就写着"原实现只 log.info……采集链路因此永远停在表里 0 行"）。
+
+**缺陷二：`CreditService.charge()` 全项目零调用。**
+只在阶段边界用 `balanceOf()` 做了**余额门槛检查**，**从来不真扣费**。
+于是 `billing_stage_charge` 恒为 0 ⇒ 消费明细空、工作台「累计消耗积分」恒为 0。
+
+**缺陷三：费率表种了数据却没人读。**
+`billing_provider_rate` 有数据，但 `charge()` 从不填 `costCents`，
+而分成结算正是按 `costCents × 分成比例` 算 —— 成本和应付分成两条腿都是断的。
+
+- **修法**：
+  1. 新增 `mock-analytics-plugin`（实现 `AnalyticsProvider`，种子由 `projectId` 派生
+     ⇒ 同一部剧每次同步数字完全一致）+ 宿主 `AnalyticsSyncService`
+     （选源 → 调用 → 解析 payloadJson → 先删后插幂等落库；**取不到数据就抛异常**，绝不返回"已触发"）；
+  2. `syncMetrics()` 改为真调用；新增 `POST /api/analytics/sync` 手动触发（与 `/market/collect` 同权限口径）；
+  3. **扣费接进 `PipelineOrchestrator`**：阶段边界**预检**（只读不扣）→ 工序**成功后**才 `charge()`。
+     拆两步是因为两条约束互相拉扯 ——「跑完才发现付不起」会白烧厂商钱（视频一道 2 元/段、等十几分钟），
+     「先扣后跑」又等于对没交付的活儿收钱。扣费失败**不推翻已成功的阶段**（活是活、账是账）；
+  4. `charge()` 补 `costCents` 来源（provider+capability 优先、退通用费率；
+     **查不到返回 `null` 而非 0** ——「没配费率」≠「费率为 0」）。
+
+- **★ 顺带踩到的坑：启动监听器没有隐式顺序。**
+  第一次跑补齐报「未加载任何 AnalyticsProvider 插件」，可插件明明在 `plugins/` 里。时间线给出答案：
+
+  ```
+  20:21:02.245  指标回传失败：未加载任何 AnalyticsProvider 插件
+  20:21:02.399  Plugin 'drama.mock-analytics@1.0.0' resolved   ← 插件在补齐之后才装载
+  ```
+
+  `PluginRegistry.loadPlugins()` **原先没有 `@Order`**，Spring 按默认排到最后。
+  已把顺序钉死：`DataSeeder(10) → OrphanRunRecovery(15) → PluginRegistry(20) → 依赖插件的东西(30+)`。
+  **不声明不报错，只拿到空结果** —— 又是这一类病。
+
+- **回溯补账为什么可信**：依据 `task_log` 里**真实记录的工序与 provider**、走 `charge()` **同一个入口**，
+  所以账本恒等式一分不差（`69448 = 70600 − 1152`，`balanced=true`）。
+  唯一"编"的是自有观察（本就靠人工录入），因此强制烙 `DEMO_SEED` —— ROI 是要拿去做下注决策的，
+  混着演示值算出来却不标注，等于把"编的"当"量到的"用。
+
+- **门禁**：`docs/verify-demo-data.sh` —— 断言「每个页面的核心接口都必须有数据」+「模拟数据必须可辨认」
+  +「账本恒等式」+「幂等（连跑两次不叠加）」+ 负例；带 `--falsify` 反打模式（把全部正例反转，必须变红）。
+
 ## 三、体验层：用户看得见的问题
 
 ### 3.1 导出成片 404
@@ -836,10 +945,46 @@ bash docs/verify-model-override.sh   # 21 项：手动切换 + 连通性自检�
 > 见 §2.11 末尾那个坑：`workbuddy` 一进白名单，剧本等四道就会走 Agent 交接通道并等 900 秒。
 > **建议在专用实例上跑它，跑完换回 `--drama.model.available-providers=mock`。**
 
+市场雷达域（**零成本**，只抓公开榜单页、不调用任何模型；与 §2.12 配套）：
+
 ```bash
-bash docs/verify-compose-fix.sh      # 零成本：retry fromStage=COMPOSE，ffmpeg 探产物时长/音轨
-bash docs/verify-real-assets.sh      # ~2 积分：retry fromStage=TTS，验真实字幕时间轴/BGM/配音时长
+bash docs/verify-market-radar.sh     # 30 项：采集执行者真的存在 + 落库幂等 + 四赛道字段
+                                     # + 雷达诚实性 + ★4.5 筛选必须真的生效（传不存在的值必须返回 0 条）
+                                     # + ★第7节端到端（建项目跑一遍，从插件日志断言「已载入市场参考」）
+                                     # + 请求组装唯一收口防回归
 ```
+
+> 第 7 节是**唯一能证明"市场偏好真的到达插件"**的断言：前六节都是静态 grep，
+> 只能证明"代码写在某处"。§2.12 那个"接错线"的坑正是静态断言全绿而运行期无注入。
+>
+> 第 4.5 节抓的是另一类：**参数被静默忽略**。`platform` 只在 `date != null` 时才走按平台查的分支，
+> 而前端从不传 `date`；`genre` 后端**根本没声明这个参数**（Spring 对多余 query 参数静默丢弃）。
+> 结果两个筛选框都"看着生效、实际返回全量"。断言用「传一个不存在的值必须返回 0 条」把它钉死。
+
+演示数据完整性域（**零成本**，只读接口与库；与 §2.13 配套）：
+
+```bash
+bash docs/verify-demo-data.sh        # ★ 每个页面的核心接口都必须有数据 + 模拟数据必须可辨认
+                                     #   + 账本恒等式 + 幂等 + 负例
+bash docs/verify-demo-data.sh --falsify   # 反打：反转全部正例，必须变红（证明断言在判值）
+```
+
+> 「页面不空」这件事本身是**产品契约**，不是"数据凑巧存在"。
+> 之前 9 个空接口躺了很久没被发现，就是因为**没有任何一条断言要求它们有数据** ——
+> 覆盖度门禁只看"能力有没有 provider"，端到端门禁只看"流水线能不能跑完"，
+> 谁都不看"这个接口对用户来说是不是一片空白"。
+
+前端侧（**零成本**，纯静态读路由表与组件源码，不需要起服务；与「一条龙」改造配套）：
+
+```bash
+cd ai-drama-frontend && node scripts/verify-chain.mjs
+# 17 项：★ 菜单分组顺序必须就是链路顺序（①调研 必须排在 ②创作 前面）
+#       + 链路条降级不许谎报（接口全挂显示「暂无数据」而不是 0；有数据必须真的透传）
+#       + 闭环建议必须有依据且自曝依据（有 ROI 走 ROI，没有则明说"仅按行业榜单参考"）
+```
+
+> 菜单顺序之所以要门禁：分组标题的先后**取决于各 group 在 `router/index.js` 的 `children` 里
+> 首次出现的位置**，只改 `meta.group` 字符串而不挪节点，菜单会静默渲染成乱序、构建照样通过。
 
 > ⚠ 探产物**必须用 `ffmpeg -loglevel info`**：`Duration` / `Stream` / `Audio:` 全是 info 级，
 > 用 `-loglevel error` 会一条都不输出 ⇒ 时长恒 null、音轨恒 0，成片复验会对**每个真实成片**误判失败。

@@ -69,6 +69,13 @@ public class WorkbuddyScriptGenerator implements ScriptGenerator, Probeable {
                 - sceneNo / episodeNo 从 1 开始连续编号
                 """.formatted(BridgeSupport.specLine(request), epCount, scenesPerEpisode);
 
+        // 市场调研前置：宿主注入的当日市场偏好（无快照时为 null）。
+        // 放在 hard requirements 之后：本通道的任务书是以文本交接的，硬约束必须更靠前。
+        String market = request.marketContext();
+        if (market != null) {
+            user = user + "\n\n" + market + "\n（以上仅作题材倾向参考，不要照抄作品名或情节）";
+        }
+
         String schema = """
                 {"title":"剧名","logline":"一句话卖点","theme":"题材",
                  "episodes":[{"episodeNo":1,"title":"集标题","synopsis":"本集梗概",

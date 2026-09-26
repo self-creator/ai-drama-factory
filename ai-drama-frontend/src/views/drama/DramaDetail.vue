@@ -48,6 +48,49 @@
       </template>
     </PageHeader>
 
+    <!-- 市场参考（生产前调研）：把"剧本生成时会参考哪些市场信息"摆在明面上 -->
+    <el-card v-if="marketPref?.available" shadow="never" class="card-gap">
+      <template #header>
+        <div class="market-head">
+          <span>市场参考 · 生产前调研</span>
+          <el-tag size="small" :type="marketPref.usedSeed ? 'danger' : 'success'">
+            数据日期 {{ marketPref.dataDate }}
+          </el-tag>
+        </div>
+      </template>
+
+      <el-alert
+        v-if="marketPref.usedSeed"
+        type="error"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 10px"
+        title="该参考来自演示种子数据（编造），不可作为创作依据"
+      />
+
+      <div class="market-row">
+        <span class="market-label">热门题材</span>
+        <el-tag
+          v-for="g in marketPref.topGenres || []"
+          :key="g.genre"
+          size="small"
+          type="info"
+          style="margin-right: 6px"
+        >{{ g.genre }} · {{ g.titles }} 部</el-tag>
+        <span v-if="!(marketPref.topGenres || []).length" class="muted">暂无</span>
+      </div>
+
+      <div class="market-row">
+        <span class="market-label">榜首作品</span>
+        <span>{{ (marketPref.hotTitles || []).join('、') || '—' }}</span>
+      </div>
+
+      <div class="market-note">
+        {{ marketPref.disclaimer }}　开始生产时，这段参考会自动带进剧本生成，
+        用于把握题材倾向（不会照抄具体作品）。
+      </div>
+    </el-card>
+
     <!-- 概览卡片 -->
     <el-row :gutter="16" class="card-gap">
       <el-col :span="6">
@@ -187,7 +230,9 @@
               <el-tag size="small" effect="plain">{{ ASSET_LABELS[row.assetType] || row.assetType }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column prop="providerId" label="提供者" width="140" />
+          <el-table-column label="提供者" width="140">
+            <template #default="{ row }">{{ providerLabel(row.providerId) || '—' }}</template>
+          </el-table-column>
           <el-table-column label="体积" width="110">
             <template #default="{ row }">
               <!-- 真实产物优先看体积：mock 是 180B/111B，真视频 ~2.9MB -->
@@ -228,7 +273,9 @@
             <template #default="{ row }">{{ STAGE_LABELS[row.stage] || row.stage }}</template>
           </el-table-column>
           <el-table-column prop="message" label="消息" min-width="360" />
-          <el-table-column prop="providerId" label="提供者" width="120" />
+          <el-table-column label="提供者" width="120">
+            <template #default="{ row }">{{ providerLabel(row.providerId) || '—' }}</template>
+          </el-table-column>
           <el-table-column label="时间" width="170">
             <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
           </el-table-column>
@@ -277,6 +324,7 @@ import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Refresh, Back, VideoPlay, ArrowDown, Download } from '@element-plus/icons-vue'
 import { dramaApi, exportApi } from '@/api/drama'
+import { marketApi } from '@/api/market'
 import { downloadWithAuth, safeFileName } from '@/utils/download'
 import PageHeader from '@/components/PageHeader.vue'
 import StageOverridePanel from '@/components/StageOverridePanel.vue'
@@ -287,6 +335,7 @@ import {
   ASSET_LABELS,
   PROJECT_STATUS_LABELS,
   PROJECT_STATUS_TAG,
+  providerLabel,
 } from '@/utils/constants'
 import { formatTime, formatBytes, formatDuration, formatWaiting, parseJsonSafely } from '@/utils/format'
 
@@ -304,6 +353,8 @@ const assetFilter = ref('')
 const openEpisodes = ref([])
 /** 生效中的人工产物条数（tab 上的角标）。 */
 const overrideCount = ref(0)
+/** 当前市场参考（当日榜单摘要）；后端不可用时为 null，卡片自动隐藏。 */
+const marketPref = ref(null)
 let timer = null
 
 const subtitleText = computed(() => {
@@ -355,15 +406,18 @@ function pretty(v) {
 async function reload() {
   loading.value = true
   try {
-    const [p, eps, as, lg, q, ov] = await Promise.all([
+    const [p, eps, as, lg, q, ov, mp] = await Promise.all([
       dramaApi.detail(id),
       dramaApi.episodes(id).catch(() => []),
       dramaApi.assets(id).catch(() => []),
       dramaApi.logs(id).catch(() => []),
       dramaApi.queue(id).catch(() => null),
       dramaApi.overrides(id).catch(() => ({ items: [] })),
+      // 市场参考是**增值信息**：取不到就隐藏卡片，绝不让调研失败拖垮详情页
+      marketApi.preference().catch(() => null),
     ])
     project.value = p
+    marketPref.value = mp
     episodes.value = (eps || []).map((e) => ({ ...e, _scenes: null, _loading: false }))
     // assets 可能是数组或 {items:[]}
     assets.value = Array.isArray(as) ? as : as?.items || []
@@ -492,6 +546,30 @@ onBeforeUnmount(stopPolling)
 </script>
 
 <style scoped>
+.market-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.market-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+.market-label {
+  flex: none;
+  width: 68px;
+  color: #909399;
+}
+.market-note {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #909399;
+}
 .stat-label {
   font-size: 12px;
   color: #909399;

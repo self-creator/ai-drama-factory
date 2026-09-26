@@ -201,7 +201,9 @@
                     </el-tag>
                   </template>
                 </el-table-column>
-                <el-table-column prop="providerId" label="提供者" width="110" />
+                <el-table-column label="提供者" width="110">
+                  <template #default="{ row }">{{ providerLabel(row.providerId) || '—' }}</template>
+                </el-table-column>
                 <el-table-column label="集/场" width="80">
                   <template #default="{ row }">{{ row.episodeNo || '-' }} / {{ row.sceneNo || '-' }}</template>
                 </el-table-column>
@@ -283,6 +285,7 @@ import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 import { Upload, MagicStick } from '@element-plus/icons-vue'
 import { dramaApi } from '@/api/drama'
 import { formatBytes, formatDuration } from '@/utils/format'
+import { providerLabel } from '@/utils/constants'
 
 const props = defineProps({
   projectId: { type: String, required: true },
@@ -572,7 +575,7 @@ async function optimizeField(row) {
 function notifyOptimized(res) {
   // 如实告知：是本地规则改写还是真的 LLM 润色（providerId 里带 mock 就是规则实现）
   ElNotification({
-    title: res.mock ? '已用本地规则改写' : `已由 ${res.providerId} 优化`,
+    title: res.mock ? '已用本地规则改写' : `已由 ${providerLabel(res.providerId)} 优化`,
     message: res.notes || '',
     type: res.mock ? 'warning' : 'success',
     duration: 8000,

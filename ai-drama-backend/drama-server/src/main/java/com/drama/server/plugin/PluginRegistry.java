@@ -96,7 +96,20 @@ public class PluginRegistry {
 
     // ------------------------------------------------------------------ 装载
 
+    /**
+     * 装载 plugin 目录下的全部插件。
+     *
+     * <p><b>{@code @Order(20)} 不是装饰</b>：原先这里没有 order，Spring 便按默认的
+     * {@code LOWEST_PRECEDENCE} 把它排到最后——而任何"依赖插件"的启动动作
+     * （如 {@code DemoDataBackfill} 的指标回传）就会**先于插件装载**执行，
+     * 表现为"插件明明在 plugins/ 里，却报未加载任何 provider"。
+     * 这类顺序 bug 完全不报错，只是结果为空，最难查。
+     *
+     * <p>启动顺序因此被钉死为：{@code DataSeeder(10) → OrphanRunRecovery(15)
+     * → PluginRegistry(20) → 依赖插件的东西(30+)}。
+     */
     @EventListener(ApplicationReadyEvent.class)
+    @org.springframework.core.annotation.Order(20)
     public synchronized void loadPlugins() {
         Path dir = Paths.get(pluginsDir).toAbsolutePath().normalize();
         if (!Files.isDirectory(dir)) {

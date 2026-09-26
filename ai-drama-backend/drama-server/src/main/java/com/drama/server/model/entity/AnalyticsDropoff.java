@@ -46,6 +46,10 @@ public class AnalyticsDropoff {
     @Column(length = 32)
     private String platform;
 
+    /** 数据来源 provider（与 {@link AnalyticsSnapshot#getProviderId()} 同义，模拟数据必须可辨认）。 */
+    @Column(length = 64)
+    private String providerId;
+
     private Instant createdAt;
 
     @PrePersist

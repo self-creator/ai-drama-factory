@@ -1,12 +1,12 @@
 <template>
   <div class="page" v-loading="loading">
-    <PageHeader title="模型选型" subtitle="三家平台价格目录 · 四种策略智能选型 · mock 覆盖度披露">
+    <PageHeader title="模型选型" subtitle="三家平台价格目录 · 四种策略智能选型 · 模拟数据覆盖度披露">
       <template #actions>
         <el-button :icon="Refresh" @click="load">刷新</el-button>
       </template>
     </PageHeader>
 
-    <!-- 覆盖度告警（★ 最重要：为什么还有 mock 数据） -->
+    <!-- 覆盖度告警（★ 最重要：为什么还有模拟数据） -->
     <el-alert
       v-if="coverageItems.length"
       type="warning"
@@ -14,10 +14,10 @@
       class="card-gap"
       show-icon
     >
-      <template #title>仍有 {{ coverageItems.length }} 项能力在用 mock（产物是模拟数据）</template>
+      <template #title>仍有 {{ coverageItems.length }} 项能力在用模拟数据（产物是假的）</template>
       <div class="coverage-list">
         <el-tag v-for="c in coverageItems" :key="c.capability" type="warning" effect="plain" size="small">
-          {{ c.displayName || c.capability }} ← {{ c.providerId }}
+          {{ c.displayName || capabilityLabel(c.capability) }} ← {{ providerLabel(c.providerId) }}
         </el-tag>
       </div>
     </el-alert>
@@ -27,7 +27,7 @@
       :closable="false"
       class="card-gap"
       show-icon
-      title="全部生产类能力已由真实 provider 提供，无 mock 回落"
+      title="全部生产类能力已由真实模型平台提供，无模拟数据回落"
     />
 
     <el-tabs v-model="tab">
@@ -35,21 +35,21 @@
       <el-tab-pane label="当前路由" name="current">
         <el-card shadow="never">
           <el-descriptions title="启动态 / 当前生效选型" :column="2" border>
-            <el-descriptions-item label="启动 provider">{{ current?.startupProvider || current?.provider || '—' }}</el-descriptions-item>
-            <el-descriptions-item label="白名单">
+            <el-descriptions-item label="启动平台">{{ providerLabel(current?.startupProvider || current?.provider) || '—' }}</el-descriptions-item>
+            <el-descriptions-item label="可用平台白名单">
               <el-tag v-for="p in current?.availableProviders || []" :key="p" size="small" style="margin-right: 4px">
-                {{ p }}
+                {{ providerLabel(p) }}
               </el-tag>
             </el-descriptions-item>
           </el-descriptions>
           <el-table :data="currentRoutes" size="small" stripe style="margin-top: 12px">
             <el-table-column label="能力" width="200">
-              <template #default="{ row }">{{ row.displayName || row.capability }}</template>
+              <template #default="{ row }">{{ row.displayName || capabilityLabel(row.capability) }}</template>
             </el-table-column>
-            <el-table-column label="当前 provider" width="160">
+            <el-table-column label="当前平台" width="180">
               <template #default="{ row }">
                 <el-tag :type="row.isMock ? 'warning' : 'success'" size="small">
-                  {{ row.providerId }}
+                  {{ providerLabel(row.providerId) }}
                 </el-tag>
               </template>
             </el-table-column>
@@ -102,7 +102,6 @@
           >
             <template #title>
               <b>{{ capabilityLabel(cap) }}</b>
-              <span class="muted mono" style="margin-left: 6px; font-size: 12px">{{ cap }}</span>
               <el-tag size="small" style="margin-left: 8px">
                 {{ group?.count ?? (group?.items?.length || 0) }} 个模型
               </el-tag>
@@ -123,7 +122,7 @@
                 </template>
               </el-table-column>
               <el-table-column label="平台" width="120">
-                <template #default="{ row }">{{ row.providerName || row.providerId || '—' }}</template>
+                <template #default="{ row }">{{ row.providerName || providerLabel(row.providerId) || '—' }}</template>
               </el-table-column>
               <el-table-column label="官方单价" width="150">
                 <template #default="{ row }">
@@ -200,10 +199,13 @@
           <el-alert v-if="planError" type="error" :closable="false" show-icon>{{ planError }}</el-alert>
           <div v-else-if="plan">
             <el-descriptions :column="2" border>
-              <el-descriptions-item label="能力">{{ plan.capability }}</el-descriptions-item>
+              <el-descriptions-item label="能力">{{ capabilityLabel(plan.capability) }}</el-descriptions-item>
               <el-descriptions-item label="策略">{{ STRATEGY_LABELS[plan.strategy] || plan.strategy }}</el-descriptions-item>
               <el-descriptions-item label="选中" :span="2">
-                <el-tag type="success">{{ plan.winner?.model || plan.winner?.providerId || '—' }}</el-tag>
+                <el-tag type="success">{{ plan.winner?.modelName || plan.winner?.modelId || '—' }}</el-tag>
+                <span v-if="plan.winner?.providerName" class="muted" style="margin-left: 6px">
+                  {{ plan.winner.providerName }}
+                </span>
               </el-descriptions-item>
               <el-descriptions-item label="理由" :span="2">{{ plan.reason }}</el-descriptions-item>
             </el-descriptions>
@@ -219,7 +221,7 @@
             :closable="false"
             show-icon
             title="重置不是清空路由"
-            description="清空路由会让产线退回「按 order 兜底」= 静默回落 mock。正确语义是回到启动时 provider 推导出的路由。"
+            description="清空路由会让产线退回「按 order 兜底」= 静默回落模拟数据。正确语义是回到启动时平台推导出的路由。"
             style="margin-bottom: 16px"
           />
           <el-space wrap>
@@ -232,11 +234,25 @@
         <el-card shadow="never">
           <template #header>单能力连通性自检（真打一次最小请求）</template>
           <el-form :inline="true">
-            <el-form-item label="providerId">
-              <el-input v-model="probeForm.providerId" placeholder="如 silflow" style="width: 180px" />
+            <el-form-item label="平台">
+              <el-select v-model="probeForm.providerId" style="width: 200px">
+                <el-option
+                  v-for="p in providerOptions"
+                  :key="p"
+                  :label="providerLabel(p)"
+                  :value="p"
+                />
+              </el-select>
             </el-form-item>
             <el-form-item label="能力">
-              <el-input v-model="probeForm.capability" placeholder="如 ScriptGenerator" style="width: 200px" />
+              <el-select v-model="probeForm.capability" filterable style="width: 220px">
+                <el-option
+                  v-for="(group, cap) in groupedCatalog"
+                  :key="cap"
+                  :label="capabilityLabel(cap)"
+                  :value="cap"
+                />
+              </el-select>
             </el-form-item>
             <el-form-item>
               <el-button type="primary" :loading="probing" @click="doProbe">自检</el-button>
@@ -264,7 +280,7 @@ import { Refresh } from '@element-plus/icons-vue'
 import { modelApi } from '@/api/model'
 import { useUserStore } from '@/stores/user'
 import PageHeader from '@/components/PageHeader.vue'
-import { STRATEGY_LABELS, capabilityLabel } from '@/utils/constants'
+import { STRATEGY_LABELS, capabilityLabel, providerLabel } from '@/utils/constants'
 
 const userStore = useUserStore()
 
@@ -302,6 +318,9 @@ const coverageItems = computed(() => {
 })
 
 const groupedCatalog = computed(() => catalog.value?.grouped || {})
+
+/** 自检表单的平台候选：后端 catalog 已返回 providers（providerId 列表）。 */
+const providerOptions = computed(() => catalog.value?.providers || [])
 
 const currentRoutes = computed(() => {
   const c = current.value

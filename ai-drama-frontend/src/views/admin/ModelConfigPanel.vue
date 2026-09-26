@@ -13,9 +13,9 @@
         <el-button size="small" :loading="resetting" @click="resetAll">全部恢复默认</el-button>
         <el-button size="small" :icon="Refresh" :loading="loading" @click="load">刷新</el-button>
         <span class="bar-gap" />
-        <span class="hint">启动 provider：<b>{{ current?.startupProvider || '—' }}</b></span>
+        <span class="hint">启动平台：<b>{{ providerLabel(current?.startupProvider) || '—' }}</b></span>
         <span class="hint">手动覆盖：<b>{{ overrideCount }}</b> 项</span>
-        <span class="hint">可用白名单：<b>{{ (current?.allowedProviders || []).join(' / ') || '（空）' }}</b></span>
+        <span class="hint">可用白名单：<b>{{ (current?.allowedProviders || []).map(providerLabel).join(' / ') || '（空）' }}</b></span>
       </div>
       <div v-if="strategyRule" class="rule">策略规则：{{ strategyRule }}</div>
     </el-card>
@@ -24,7 +24,7 @@
     <el-alert type="warning" :closable="false" show-icon class="block">
       <template #title>手动切换立即生效，但<b>重启后回到启动态</b></template>
       改动只作用于当前进程的内存路由，不写数据库。重启后端会回到
-      <code>--drama.model.provider</code> 推导出的启动态路由（当前：<b>{{ current?.startupProvider || '—' }}</b>）。
+      <code>--drama.model.provider</code> 推导出的启动态路由（当前：<b>{{ providerLabel(current?.startupProvider) || '—' }}</b>）。
       要做成长期配置就改启动参数，不要指望在这里点完之后一直有效。
     </el-alert>
 
@@ -33,15 +33,15 @@
       <el-table :data="rows" size="small" stripe>
         <el-table-column label="能力" min-width="180">
           <template #default="{ row }">
-            <div class="cap-name">{{ row.capabilityName }}</div>
-            <div class="cap-key">{{ row.capability }}</div>
+            <!-- 只显示中文名；英文能力键（如 ScriptGenerator）放 tooltip，排查日志时仍可查 -->
+            <div class="cap-name" :title="row.capability">{{ row.capabilityName }}</div>
           </template>
         </el-table-column>
 
         <el-table-column label="当前生效" min-width="180">
           <template #default="{ row }">
             <el-tag :type="tagType(row.active)" size="small" effect="plain">
-              {{ row.active || '无' }}
+              {{ providerLabel(row.active) || '无' }}
             </el-tag>
             <el-tag v-if="row.overridden" class="ml4" size="small" type="warning" effect="plain">
               手动指定
@@ -55,7 +55,7 @@
         <el-table-column label="切换到" width="200">
           <template #default="{ row }">
             <el-select v-model="row.pick" size="small" style="width: 100%">
-              <el-option v-for="p in row.providers" :key="p" :label="p" :value="p" />
+              <el-option v-for="p in row.providers" :key="p" :label="providerLabel(p)" :value="p" />
             </el-select>
           </template>
         </el-table-column>
@@ -89,7 +89,7 @@
                 type="info"
                 effect="plain"
               >弱结论</el-tag>
-              <span class="probe-for">（探的是 {{ row.probe.probedProviderId || row.probe.providerId }}）</span>
+              <span class="probe-for">（探的是 {{ providerLabel(row.probe.probedProviderId || row.probe.providerId) }}）</span>
               <div class="probe-msg">{{ row.probe.message }}</div>
               <div v-if="row.probe.detail" class="probe-detail">{{ row.probe.detail }}</div>
             </div>
@@ -100,9 +100,9 @@
       </el-table>
     </el-card>
 
-    <!-- 已装载的 provider 一览 -->
+    <!-- 已装载的平台一览 -->
     <el-card shadow="never" class="block">
-      <div class="legend-title">本进程已装载的 provider</div>
+      <div class="legend-title">本进程已装载的模型平台</div>
       <div class="legend">
         <el-tag
           v-for="p in allProviders"
@@ -111,12 +111,12 @@
           size="small"
           :type="tagType(p)"
           effect="plain"
-        >{{ p }}</el-tag>
+        >{{ providerLabel(p) }}</el-tag>
       </div>
       <div class="legend-note">
-        颜色：<span class="dot danger" />mock（产出模拟数据） ·
+        颜色：<span class="dot danger" />模拟数据（产出是假的） ·
         <span class="dot warning" />本地免密能力 ·
-        <span class="dot success" />外部真实模型
+        <span class="dot success" />外部真实模型平台
       </div>
     </el-card>
   </div>
@@ -127,6 +127,7 @@ import { ref, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh } from '@element-plus/icons-vue'
 import { modelApi } from '@/api/model'
+import { providerLabel, isMockProvider } from '@/utils/constants'
 
 const loading = ref(false)
 const applying = ref(false)
@@ -141,20 +142,16 @@ const strategyRule = computed(
   () => strategies.value.find((s) => s.name === strategy.value)?.rule || '',
 )
 
-/** 所有候选 provider 的并集，用于底部图例。 */
+/** 所有候选平台的并集，用于底部图例。 */
 const allProviders = computed(() => {
   const set = new Set()
   rows.value.forEach((r) => (r.providers || []).forEach((p) => set.add(p)))
   return [...set].sort()
 })
 
-function isMock(pid) {
-  return String(pid || '').toLowerCase().includes('mock')
-}
-
 function tagType(pid) {
   if (!pid) return 'info'
-  if (isMock(pid)) return 'danger'
+  if (isMockProvider(pid)) return 'danger'
   if (String(pid).startsWith('local')) return 'warning'
   return 'success'
 }
@@ -331,12 +328,6 @@ onMounted(load)
 
 .cap-name {
   font-size: 13px;
-}
-
-.cap-key {
-  font-size: 11px;
-  color: var(--el-text-color-secondary);
-  font-family: monospace;
 }
 
 .ml4 {

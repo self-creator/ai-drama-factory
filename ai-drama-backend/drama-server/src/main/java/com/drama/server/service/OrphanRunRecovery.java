@@ -18,6 +18,10 @@ import java.util.List;
  * <p>为什么必须做：进程被杀后项目停在 RUNNING，而 {@code start()} 拒绝 RUNNING、
  * 界面只在 FAILED 才给重试入口 ⇒ **这个项目再也跑不起来**，只能手改库。
  * 这不是"脏数据"，是**永久卡死**。
+ *
+ * <p>{@code @Order(15)}：排在 {@code DataSeeder(10)} 之后、{@code PluginRegistry(20)} 之前。
+ * 先把项目状态收敛成终态，后面任何"按状态推导"的启动动作（如 demo 数据补齐）看到的
+ * 才是一致的快照，而不是一堆半截的 RUNNING。
  */
 @Component
 public class OrphanRunRecovery {
@@ -33,6 +37,7 @@ public class OrphanRunRecovery {
     }
 
     @EventListener(ApplicationReadyEvent.class)
+    @org.springframework.core.annotation.Order(15)
     public void recover() {
         List<DramaProject> orphans = projectRepo.findByStatusIn(List.of(DramaProject.Status.RUNNING));
         if (orphans.isEmpty()) {

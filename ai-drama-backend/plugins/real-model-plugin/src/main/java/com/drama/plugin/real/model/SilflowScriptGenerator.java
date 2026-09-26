@@ -73,6 +73,15 @@ public class SilflowScriptGenerator implements ScriptGenerator, Probeable {
                 + "episodeNo 必须从 1 连续到 " + episodeCount + "，每集场景数必须恰好为 "
                 + scenesPerEpisode + "。";
 
+        // 市场调研前置：宿主在 SCRIPT 阶段注入当日市场偏好（无快照时为 null，不注入）。
+        // 位置刻意放在**主指令之后**——它是佐料不是主料，不能挤掉"集数/场数"这类硬约束。
+        String market = request.marketContext();
+        if (market != null) {
+            user = user + "\n\n" + market
+                    + "\n（以上仅用于把握题材倾向，**不要照抄**其中的作品名或情节）";
+            ctx.progress().report(StageKey.SCRIPT, "已载入市场参考（" + market.length() + " 字）");
+        }
+
         String raw = SilflowLlm.chat(ctx, system, user);
         String json = SilflowLlm.extractJson(raw);
 

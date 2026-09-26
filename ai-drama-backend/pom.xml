@@ -29,6 +29,7 @@
         <module>plugins/local-media-plugin</module>
         <module>plugins/volc-ark-plugin</module>
         <module>plugins/market-source-plugin</module>
+        <module>plugins/mock-analytics-plugin</module>
         <module>plugins/agent-bridge-plugin</module>
     </modules>
 

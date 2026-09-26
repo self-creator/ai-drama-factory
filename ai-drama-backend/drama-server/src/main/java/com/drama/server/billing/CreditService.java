@@ -47,14 +47,43 @@ public class CreditService {
     private final AppUserRepository userRepo;
     private final BillingCreditTxnRepository txnRepo;
     private final BillingStageChargeRepository chargeRepo;
+    private final com.drama.server.billing.repo.BillingProviderRateRepository rateRepo;
     private final ApplicationEventPublisher events;
 
     public CreditService(AppUserRepository userRepo, BillingCreditTxnRepository txnRepo,
-                         BillingStageChargeRepository chargeRepo, ApplicationEventPublisher events) {
+                         BillingStageChargeRepository chargeRepo,
+                         com.drama.server.billing.repo.BillingProviderRateRepository rateRepo,
+                         ApplicationEventPublisher events) {
         this.userRepo = userRepo;
         this.txnRepo = txnRepo;
         this.chargeRepo = chargeRepo;
+        this.rateRepo = rateRepo;
         this.events = events;
+    }
+
+    /**
+     * 查供应商费率表里该 provider+能力的「成本（分/次）」。
+     *
+     * <p>写成 provider+capability 优先、再退到 provider 通用费率，是因为费率表允许
+     * {@code capability=NULL} 表示"这家所有能力一个价"（见 {@code BillingProviderRate}）。
+     * 查不到返回 {@code null} 而不是 0——**"没配费率"和"费率为 0"是两件事**，
+     * 前者在成本报表里应该是个洞，后者才是真的不花钱。
+     */
+    private Long costCentsOf(String providerId, String capability) {
+        if (providerId == null || providerId.isBlank()) {
+            return null;
+        }
+        if (capability != null && !capability.isBlank()) {
+            var byCap = rateRepo.findByProviderIdAndCapability(providerId, capability);
+            if (byCap.isPresent()) {
+                return byCap.get().getCostCentsPerCall();
+            }
+        }
+        return rateRepo.findByProviderId(providerId).stream()
+                .filter(r -> r.getCapability() == null || r.getCapability().isBlank())
+                .findFirst()
+                .map(com.drama.server.billing.entity.BillingProviderRate::getCostCentsPerCall)
+                .orElse(null);
     }
 
     public long priceOf(StageKey stage) {
@@ -68,6 +97,24 @@ public class CreditService {
     /** 余额是否够启动该阶段（**门槛**，不要求够跑完全部）。 */
     public boolean canStart(String userId, StageKey stage, long minThreshold) {
         return balanceOf(userId) >= Math.max(minThreshold, 1L);
+    }
+
+    /**
+     * 阶段边界**预检**：余额够不够付这一道工序的单价。
+     *
+     * <p>刻意与 {@link #charge} 分开、且**只读不扣**。原因是扣费时机要满足两条相互拉扯的约束：
+     *
+     * <ul>
+     *   <li>不能"跑完才发现付不起"——视频一道 20 积分，跑了半小时才拦会白烧厂商的钱；</li>
+     *   <li>也不能"先扣后跑"——工序失败还照扣，等于对没交付的活儿收钱。</li>
+     * </ul>
+     *
+     * <p>所以拆成：边界上预检（挡住付不起的），工序成功后再 {@code charge()}（只对交付的收钱）。
+     * 中间那一小段"预定但未扣"的窗口由 {@code PipelineOrchestrator} 的
+     * 「同一项目只允许一个推进线程」保证不会被并发透支。
+     */
+    public boolean canAfford(String userId, StageKey stage) {
+        return balanceOf(userId) >= priceOf(stage);
     }
 
     /**
@@ -111,6 +158,10 @@ public class CreditService {
         charge.setCapability(capability);
         charge.setCalls(1);
         charge.setCredits(price);
+        // ★ 成本口径从费率表取。之前这里漏了：billing_provider_rate 种了数据却没人读，
+        //   于是 /revenue 的 costCents 恒为 0、/earnings/settle 的应付分成恒为 0——
+        //   收入看板看着有数，其实成本那条腿是断的。
+        charge.setCostCents(costCentsOf(providerId, capability));
         chargeRepo.save(charge);
 
         // 项目上的 creditsConsumed 是**计费域只读汇总**，与人工录入的 costCents 是两个口径

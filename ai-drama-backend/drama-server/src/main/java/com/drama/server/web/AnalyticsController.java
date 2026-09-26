@@ -1,16 +1,20 @@
 package com.drama.server.web;
 
+import com.drama.server.analytics.AnalyticsSyncService;
 import com.drama.server.model.entity.AnalyticsDropoff;
 import com.drama.server.model.entity.AnalyticsSnapshot;
+import com.drama.server.model.entity.AppUser;
 import com.drama.server.model.entity.DramaEpisode;
 import com.drama.server.model.entity.DramaProject;
 import com.drama.server.repo.AnalyticsDropoffRepository;
 import com.drama.server.repo.AnalyticsSnapshotRepository;
 import com.drama.server.repo.DramaEpisodeRepository;
+import com.drama.server.security.AuthFilter;
 import com.drama.server.security.CurrentUser;
 import com.drama.server.service.DramaService;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -18,8 +22,10 @@ import org.springframework.web.bind.annotation.RestController;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -37,15 +43,63 @@ public class AnalyticsController {
     private final AnalyticsDropoffRepository dropoffRepo;
     private final DramaEpisodeRepository episodeRepo;
     private final DramaService dramaService;
+    private final AnalyticsSyncService syncService;
 
     public AnalyticsController(AnalyticsSnapshotRepository snapshotRepo,
                                AnalyticsDropoffRepository dropoffRepo,
                                DramaEpisodeRepository episodeRepo,
-                               DramaService dramaService) {
+                               DramaService dramaService,
+                               AnalyticsSyncService syncService) {
         this.snapshotRepo = snapshotRepo;
         this.dropoffRepo = dropoffRepo;
         this.episodeRepo = episodeRepo;
         this.dramaService = dramaService;
+        this.syncService = syncService;
+    }
+
+    /**
+     * 手动触发一次指标回传。
+     *
+     * <p>存在的理由和 {@code POST /api/market/collect} 一样：定时任务是每 2 小时一轮，
+     * 演示与联调不能干等。**取不到数据时抛异常**，不返回"已触发"——
+     * 把失败说成成功正是这条链路空转了这么久的根本原因。
+     *
+     * @param projectId 指定则只同步该剧；不指定则同步全部已发布（COMPLETED）项目
+     */
+    @PostMapping("/sync")
+    public Map<String, Object> sync(@RequestParam(required = false) String projectId) {
+        AuthFilter.requireRole(AppUser.Role.ADMIN, AppUser.Role.EDITOR);
+
+        if (projectId != null && !projectId.isBlank()) {
+            AnalyticsSyncService.SyncReport report = syncService.syncProject(projectId);
+            Map<String, Object> out = new LinkedHashMap<>(report.toMap());
+            out.put("mode", "single");
+            out.put("message", "指标回传完成：provider=" + report.providerId()
+                    + "，快照 " + report.snapshots() + " 条、逐场流失 " + report.dropoffs() + " 条");
+            return out;
+        }
+
+        List<AnalyticsSyncService.SyncReport> reports = syncService.syncAll();
+        long ok = reports.stream().filter(AnalyticsSyncService.SyncReport::ok).count();
+        int snapshots = reports.stream().mapToInt(AnalyticsSyncService.SyncReport::snapshots).sum();
+        int dropoffs = reports.stream().mapToInt(AnalyticsSyncService.SyncReport::dropoffs).sum();
+
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (AnalyticsSyncService.SyncReport r : reports) {
+            items.add(r.toMap());
+        }
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("mode", "all");
+        out.put("projects", reports.size());
+        out.put("succeeded", ok);
+        out.put("failed", reports.size() - ok);
+        out.put("snapshots", snapshots);
+        out.put("dropoffs", dropoffs);
+        out.put("items", items);
+        out.put("message", "指标回传完成：" + ok + "/" + reports.size() + " 个项目成功，"
+                + "快照 " + snapshots + " 条、逐场流失 " + dropoffs + " 条");
+        return out;
     }
 
     /** 项目分析概览：累计指标 + 每集汇总。 */
@@ -65,8 +119,12 @@ public class AnalyticsController {
         int completionN = 0;
         LocalDate from = null;
         LocalDate to = null;
+        Set<String> providers = new LinkedHashSet<>();
 
         for (AnalyticsSnapshot s : snaps) {
+            if (s.getProviderId() != null) {
+                providers.add(s.getProviderId());
+            }
             views += s.getViews();
             likes += s.getLikes();
             comments += s.getComments();
@@ -105,8 +163,12 @@ public class AnalyticsController {
         out.put("rangeTo", to);
         out.put("totals", totals);
         out.put("perEpisode", perEpisode(snaps));
+        // 数据来源：模拟指标与真实指标必须能在界面上分辨，否则"编的数字"会被当成"量到的数字"。
+        out.put("providers", new ArrayList<>(providers));
+        out.put("isMock", providers.stream().anyMatch(pid -> pid.contains("mock")));
         if (snaps.isEmpty()) {
-            out.put("empty", "尚无指标快照：请确认已加载 AnalyticsProvider 插件并等待 syncMetrics 定时任务回传（每 2 小时）");
+            out.put("empty", "尚无指标快照：请确认已加载 AnalyticsProvider 插件（mock-analytics 或真实埋点源），"
+                    + "然后调用 POST /api/analytics/sync 回传一次，或等 syncMetrics 定时任务（每 2 小时）");
         }
         return out;
     }

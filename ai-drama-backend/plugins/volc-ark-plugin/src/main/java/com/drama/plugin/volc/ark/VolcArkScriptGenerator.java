@@ -51,6 +51,12 @@ public class VolcArkScriptGenerator implements ScriptGenerator {
         String user = "剧名：" + title + "；题材：" + theme + "；共 " + episodeCount
                 + " 集，每集恰好 " + scenesPerEpisode + " 场。episodeNo 从 1 连续递增。";
 
+        // 市场调研前置：宿主注入的当日市场偏好（无快照时为 null）
+        String market = request.marketContext();
+        if (market != null) {
+            user = user + "\n\n" + market + "\n（以上仅作题材倾向参考，不要照抄作品名或情节）";
+        }
+
         String raw = VolcArkLlm.chat(ctx, system, user);
         Map<String, Object> root = Json.readObject(VolcArkJson.extractObject(raw));
         if (root == null) {

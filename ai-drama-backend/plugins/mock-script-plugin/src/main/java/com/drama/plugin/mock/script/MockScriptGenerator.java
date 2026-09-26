@@ -47,6 +47,14 @@ public class MockScriptGenerator implements ScriptGenerator {
 
         ctx.progress().report(com.drama.plugin.api.StageKey.SCRIPT, "正在生成剧本骨架（mock）");
 
+        // 市场调研前置：演示档也把注入"用掉"。否则这条链路在 mock 下完全看不出效果，
+        // 而回归门禁默认跑的就是 mock 档 —— 那就等于没人验证过注入是否真的到达插件。
+        String market = request.marketContext();
+        if (market != null) {
+            ctx.progress().report(com.drama.plugin.api.StageKey.SCRIPT,
+                    "已载入市场参考（" + market.length() + " 字）");
+        }
+
         List<ScriptDto.Episode> episodes = new ArrayList<>();
         for (int ep = 1; ep <= episodeCount; ep++) {
             episodes.add(new ScriptDto.Episode(ep, "第 " + ep + " 集",
@@ -58,7 +66,8 @@ public class MockScriptGenerator implements ScriptGenerator {
                 "一个关于" + theme + "的短剧故事。", theme, episodes);
 
         return new StageResult("mock-script",
-                "剧本 " + episodeCount + " 集 × " + scenesPerEpisode + " 场（mock）",
+                "剧本 " + episodeCount + " 集 × " + scenesPerEpisode + " 场（mock）"
+                        + (market != null ? " · 已载入市场参考" : " · 无市场参考"),
                 Json.write(script), List.of(), false);
     }
 

@@ -49,6 +49,8 @@ public class PipelineOrchestrator {
     private final ApplicationEventPublisher events;
     private final StageProgressService progress;
     private final StageOverrideService overrideService;
+    private final com.drama.server.market.MarketRadarService marketRadar;
+    private final com.drama.server.billing.CreditService creditService;
     private final Map<StageKey, StageHandler> handlers = new EnumMap<>(StageKey.class);
 
     /** 正在跑的项目：防止同一项目被并发启动两次。 */
@@ -59,6 +61,8 @@ public class PipelineOrchestrator {
                                 ApplicationEventPublisher events,
                                 StageProgressService progress,
                                 StageOverrideService overrideService,
+                                com.drama.server.market.MarketRadarService marketRadar,
+                                com.drama.server.billing.CreditService creditService,
                                 List<StageHandler> stageHandlers) {
         this.kernel = kernel;
         this.catalog = catalog;
@@ -66,6 +70,8 @@ public class PipelineOrchestrator {
         this.events = events;
         this.progress = progress;
         this.overrideService = overrideService;
+        this.marketRadar = marketRadar;
+        this.creditService = creditService;
         stageHandlers.forEach(h -> handlers.put(h.stage(), h));
         log.info("[pipeline] 注册阶段处理器: {}",
                 java.util.Arrays.stream(StageKey.values()).filter(handlers::containsKey).toList());
@@ -129,11 +135,30 @@ public class PipelineOrchestrator {
 
         DramaSpec spec = new DramaSpec(project.getTitle(), project.getTheme(), project.getStyle(),
                 project.getEpisodeCount(), project.getScenesPerEpisode());
-        PipelineContext ctx = new PipelineContext(project.getId(), spec, outcomes, stages, operatorId, reuseAssets);
+
+        // ★ 市场调研前置：启动时取一次快照摘要，只喂给 SCRIPT 阶段（见 RequestFactory）。
+        //   取不到就为 null，插件据此知道"本次无市场参考"，绝不编造。
+        String marketContext = marketContextOrNull(project.getId());
+        if (marketContext != null) {
+            log.info("[pipeline] 项目 {} 已载入市场调研上下文（{} 字），将在剧本生成阶段注入",
+                    project.getId(), marketContext.length());
+        } else {
+            log.info("[pipeline] 项目 {} 无可用市场快照，本次不做市场注入", project.getId());
+        }
+
+        PipelineContext ctx = new PipelineContext(project.getId(), spec, outcomes, stages, operatorId,
+                reuseAssets, marketContext);
 
         for (StageKey stage : stages) {
             if (!ensureStageReady(stage, project.getId())) {
                 return; // 已在 ensureStageReady 里落了 FAILED + 事件
+            }
+
+            // ★ 成本边界：**跑之前**预检余额（只读不扣），付不起就停机。
+            //   放在这里而不是跑完之后，是因为视频一道要等十几分钟到半小时——
+            //   "跑完才发现余额不够"等于把厂商的钱白烧掉。真正的扣费在工序成功后（见下方）。
+            if (!withinBudget(ctx, project.getId(), stage)) {
+                return; // 已在 withinBudget 里落了 SUSPENDED + 事件
             }
 
             events.publishEvent(new DramaEvents.StageStarted(project.getId(), stage, operatorId));
@@ -166,11 +191,67 @@ public class PipelineOrchestrator {
             markProgress(project.getId(), stage);
             events.publishEvent(new DramaEvents.StageCompleted(project.getId(), stage,
                     outcome.providerId(), outcome.summary(), outcome.assetsCreated(), elapsed));
+
+            // ★ 交付即计费：工序确实成功了才扣钱（失败/熔断的工序一分不收）。
+            //   扣费写 billing_credit_txn + billing_stage_charge + 项目 creditsConsumed 汇总，
+            //   收入看板与工作台"累计消耗积分"都靠它，之前这条链路整个是断的。
+            settleStage(ctx, project.getId(), stage, outcome.providerId());
+
             log.info("[pipeline] 阶段[{}]完成: provider={}, {}", stage.displayName(),
                     outcome.providerId(), outcome.summary());
         }
 
         completeProject(project.getId());
+    }
+
+    /**
+     * 阶段边界成本预检（只读）。余额不够就停机——**不是** FAILED，
+     * 而是 {@link DramaProject.Status#SUSPENDED_INSUFFICIENT_CREDITS}，充值后可从该阶段续跑。
+     */
+    private boolean withinBudget(PipelineContext ctx, String projectId, StageKey stage) {
+        String userId = ctx.operatorId();
+        if (userId == null || userId.isBlank()) {
+            // 没有触发人就无法记账：宁可跳过计费也不要写一条 ownerId 为空的脏流水
+            log.warn("[pipeline] 项目 {} 阶段 {} 缺少触发人，跳过计费", projectId, stage.displayName());
+            return true;
+        }
+        if (creditService.canAfford(userId, stage)) {
+            return true;
+        }
+        long balance = creditService.balanceOf(userId);
+        long price = creditService.priceOf(stage);
+        String msg = "阶段 [" + stage.displayName() + "] 未启动：积分余额不足（" + balance
+                + " < 本道工序 " + price + "），产线已停机：请充值或由管理员发放积分，余额恢复后从失败阶段重试即可续跑";
+        log.warn("[pipeline] {}", msg);
+        events.publishEvent(new DramaEvents.InsufficientCredits(projectId, userId, stage, balance, price));
+        suspendForCredits(projectId, stage, balance, price);
+        return false;
+    }
+
+    /**
+     * 工序成功后结算：真扣费。
+     *
+     * <p>{@code charge()} 返回 false 只可能是"预检与扣费之间余额被别处花掉了"。
+     * 这种情况下**工序成果保留**（活儿已经干完、视频已经花过钱），只记 error 不推翻项目——
+     * 把已交付的东西判失败才是真的糟。
+     */
+    private void settleStage(PipelineContext ctx, String projectId, StageKey stage, String providerId) {
+        String userId = ctx.operatorId();
+        if (userId == null || userId.isBlank()) {
+            return;
+        }
+        String capability = catalog.requiredCapabilities(stage).stream()
+                .findFirst().map(Capability::simpleName).orElse(null);
+        try {
+            if (!creditService.charge(userId, projectId, stage, providerId, capability)) {
+                log.error("[pipeline] 项目 {} 阶段 {} 扣费被拒（余额在预检后被耗尽）；成果保留，"
+                        + "请检查并发或手工补账", projectId, stage.displayName());
+            }
+        } catch (RuntimeException e) {
+            // 扣费失败不该让一个已经跑成功的阶段变成失败：账是账，活是活
+            log.error("[pipeline] 项目 {} 阶段 {} 扣费异常（成果已保留）: {}",
+                    projectId, stage.displayName(), e.getMessage(), e);
+        }
     }
 
     /**
@@ -205,18 +286,34 @@ public class PipelineOrchestrator {
     }
 
     /**
-     * 组装喂给插件的请求。
+     * 取市场偏好文本；任何异常都降级为 null（不注入），绝不影响生产。
      *
-     * <p>注意这里只放**上游阶段的原始 JSON**，不放实体：插件不该知道数据库长什么样。
+     * <p>★ 市场调研前置的落点：流水线**启动时**取一次，塞进 {@link PipelineContext#marketContext()}，
+     * 由 {@link RequestFactory#build} 在 SCRIPT 阶段写进 {@link StageRequest#MARKET_CONTEXT_KEY}。
+     *
+     * <p>三条纪律：
+     * <ol>
+     *   <li><b>只对 SCRIPT 注入</b>：后续阶段（分镜/图像/视频）的提示词由剧本驱动，
+     *       再塞市场信息只会挤占预算、甚至污染画面描述。</li>
+     *   <li><b>无数据就不放这个键</b>：插件读到 null 才知道"本次确实没有市场参考"，
+     *       而不是收到一段空话。</li>
+     *   <li><b>取偏好失败绝不阻断生产</b>：市场调研是**增值**环节，数据库里没有快照、
+     *       或雷达算挂了，剧本照样要能生成 —— 所以整段用 try/catch 兜住，只记日志。</li>
+     * </ol>
      */
-    public StageRequest buildRequest(PipelineContext ctx, StageKey stage) {
-        Map<String, String> upstream = new LinkedHashMap<>();
-        ctx.outcomes().forEach((k, v) -> upstream.put(k, v.payloadJson()));
-        List<Integer> episodes = new ArrayList<>();
-        for (int i = 1; i <= ctx.spec().episodeCount(); i++) {
-            episodes.add(i);
+    private String marketContextOrNull(String projectId) {
+        try {
+            Map<String, Object> brief = marketRadar.preferenceBrief();
+            if (!Boolean.TRUE.equals(brief.get("available"))) {
+                return null;
+            }
+            Object text = brief.get("text");
+            return text == null || String.valueOf(text).isBlank() ? null : String.valueOf(text);
+        } catch (RuntimeException e) {
+            log.warn("[pipeline] 项目 {} 取市场偏好失败（已忽略，不影响生成）: {}",
+                    projectId, e.getMessage());
+            return null;
         }
-        return new StageRequest(ctx.projectId(), stage.name(), ctx.spec(), upstream, episodes, ctx.reuseAssets());
     }
 
     /** 重试时把库里已完成的阶段产出捞回来（当前以最新 task_log 的 INFO 为来源）。 */

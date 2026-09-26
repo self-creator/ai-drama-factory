@@ -9,6 +9,14 @@ import { useUserStore } from '@/stores/user'
  *   admin    —— 仅 ADMIN 可见
  *   public   —— 免登录
  *   hidden   —— 不在侧边栏出现
+ *
+ * ★ 分组与顺序 = 生产链路（调研 → 创作 → 发布 → 反馈）。
+ *
+ * 侧边栏是从这张表**推导**的（MainLayout.menuGroups），而分组标题的先后
+ * 取决于各 group **在 children 里首次出现的次序** —— 所以「改 group 名」
+ * 必须连它下面节点的位置一起挪，否则菜单会按旧位置渲染出一团乱序。
+ * 原分组是「总览/生产/模型/分发/数据/商业化/协作/系统」的职能切法，
+ * 结果把"调研(市场看盘)"排在"创作(工作台)"之后，与用户的心智正好相反。
  */
 const routes = [
   {
@@ -22,19 +30,26 @@ const routes = [
     component: () => import('@/layouts/MainLayout.vue'),
     redirect: '/workspace',
     children: [
+      // ---------------- ① 调研：先看外面在火什么 ----------------
+      {
+        path: 'market',
+        name: 'market',
+        component: () => import('@/views/market/MarketView.vue'),
+        meta: { title: '市场看盘', icon: 'DataLine', group: '① 调研' },
+      },
+
+      // ---------------- ② 创作：据此生产自己的内容 ----------------
       {
         path: 'workspace',
         name: 'workspace',
         component: () => import('@/views/workspace/WorkspaceView.vue'),
-        meta: { title: '我的工作台', icon: 'HomeFilled', group: '总览' },
+        meta: { title: '我的工作台', icon: 'HomeFilled', group: '② 创作' },
       },
-
-      // ---------------- 生产 ----------------
       {
         path: 'dramas',
         name: 'dramas',
         component: () => import('@/views/drama/DramaList.vue'),
-        meta: { title: '剧目管理', icon: 'Film', group: '生产' },
+        meta: { title: '剧目管理', icon: 'Film', group: '② 创作' },
       },
       {
         path: 'dramas/:id',
@@ -43,70 +58,58 @@ const routes = [
         meta: { title: '剧目详情', hidden: true },
       },
 
-      // ---------------- 模型 ----------------
-      {
-        path: 'models',
-        name: 'models',
-        component: () => import('@/views/model/ModelCenter.vue'),
-        meta: { title: '模型选型', icon: 'Cpu', group: '模型' },
-      },
-
-      // ---------------- 分发 ----------------
+      // ---------------- ③ 发布：把成片推出去 ----------------
       {
         path: 'distributions',
         name: 'distributions',
         component: () => import('@/views/distribution/DistributionList.vue'),
-        meta: { title: '分发管理', icon: 'Promotion', group: '分发' },
+        meta: { title: '分发管理', icon: 'Promotion', group: '③ 发布' },
       },
       {
         path: 'accounts',
         name: 'accounts',
         component: () => import('@/views/account/AccountList.vue'),
-        meta: { title: '矩阵账号', icon: 'Avatar', group: '分发' },
+        meta: { title: '矩阵账号', icon: 'Avatar', group: '③ 发布' },
       },
 
-      // ---------------- 数据与市场 ----------------
+      // ---------------- ④ 反馈：数据回流，反哺下一轮调研 ----------------
       {
         path: 'analytics',
         name: 'analytics',
         component: () => import('@/views/analytics/AnalyticsView.vue'),
-        meta: { title: '数据分析', icon: 'TrendCharts', group: '数据' },
-      },
-      {
-        path: 'market',
-        name: 'market',
-        component: () => import('@/views/market/MarketView.vue'),
-        meta: { title: '市场看盘', icon: 'DataLine', group: '数据' },
-      },
-
-      // ---------------- 商业化 ----------------
-      {
-        path: 'billing',
-        name: 'billing',
-        component: () => import('@/views/billing/BillingView.vue'),
-        meta: { title: '订阅与计费', icon: 'Wallet', group: '商业化' },
-      },
-
-      // ---------------- 协作 ----------------
-      {
-        path: 'team',
-        name: 'team',
-        component: () => import('@/views/team/TeamView.vue'),
-        meta: { title: '团队协作', icon: 'UserFilled', group: '协作' },
+        meta: { title: '数据分析', icon: 'TrendCharts', group: '④ 反馈' },
       },
       {
         path: 'notifications',
         name: 'notifications',
         component: () => import('@/views/notification/NotificationView.vue'),
-        meta: { title: '站内通知', icon: 'Bell', group: '协作' },
+        meta: { title: '站内通知', icon: 'Bell', group: '④ 反馈' },
       },
 
-      // ---------------- 管理 ----------------
+      // ---------------- 配置与管理：不占链路，属于底座 ----------------
+      {
+        path: 'models',
+        name: 'models',
+        component: () => import('@/views/model/ModelCenter.vue'),
+        meta: { title: '模型选型', icon: 'Cpu', group: '配置与管理' },
+      },
+      {
+        path: 'billing',
+        name: 'billing',
+        component: () => import('@/views/billing/BillingView.vue'),
+        meta: { title: '订阅与计费', icon: 'Wallet', group: '配置与管理' },
+      },
+      {
+        path: 'team',
+        name: 'team',
+        component: () => import('@/views/team/TeamView.vue'),
+        meta: { title: '团队协作', icon: 'UserFilled', group: '配置与管理' },
+      },
       {
         path: 'admin',
         name: 'admin',
         component: () => import('@/views/admin/AdminView.vue'),
-        meta: { title: '管理后台', icon: 'Setting', group: '系统', admin: true },
+        meta: { title: '管理后台', icon: 'Setting', group: '配置与管理', admin: true },
       },
     ],
   },

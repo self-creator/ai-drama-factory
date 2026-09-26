@@ -18,7 +18,15 @@ public record PipelineContext(
         /** 触发人（扣费记账要写谁）。 */
         String operatorId,
         /** 重试时是否复用已有资产。 */
-        boolean reuseAssets
+        boolean reuseAssets,
+        /**
+         * 市场调研摘要（宿主在流水线启动时取一次，只喂给 SCRIPT 阶段）。
+         *
+         * <p>为什么放这里而不是放进 {@code outcomes}：它不是任何一道工序的产物，
+         * 不该混进"上游产出"的语义里（否则重试加载已完成阶段时会把它当成历史产物）。
+         * 无快照时为 null——**不要**用空串顶替。
+         */
+        String marketContext
 ) {
     public PipelineContext {
         outcomes = new java.util.concurrent.ConcurrentHashMap<>(outcomes);
@@ -27,6 +35,7 @@ public record PipelineContext(
 
     public PipelineContext with(String stage, StageOutcome outcome) {
         outcomes.put(stage, outcome);
-        return new PipelineContext(projectId, spec, outcomes, runStages, operatorId, reuseAssets);
+        return new PipelineContext(projectId, spec, outcomes, runStages, operatorId, reuseAssets,
+                marketContext);
     }
 }

@@ -22,6 +22,28 @@
 | **计费域独立** | 计费刻意**不进**插件体系——平台自己的商业模式不该能被"摘掉一个插件"给摘掉 |
 | **成本可溯源** | 三家模型平台的计价口径统一折算成"单次调用约多少钱"参与排序，原始单价与来源链接原样保留 |
 
+## 一条龙：调研 → 创作 → 发布 → 反馈
+
+侧边栏与工作台都按这条链路组织，而不是按「后端模块」组织 —— 用户的心智是"我要出一部剧"，
+不是"我要调 Analytics 接口"：
+
+| 环节 | 页面 | 它在回答什么 |
+|---|---|---|
+| **① 调研** | 市场看盘 | 外面在火什么（行业热榜 · 题材分布 · 获利窗口） |
+| **② 创作** | 我的工作台、剧目管理 | 我的活跑到哪了（11 道工序 · 人工干预 · 成片下载） |
+| **③ 发布** | 分发管理、矩阵账号 | 发到哪、发成没发成 |
+| **④ 反馈** | 数据分析、站内通知 | 发出去效果如何 → 回灌下一轮选题 |
+
+工作台首屏顶部有一条**四段式链路条**：把四个环节的关键数字并排摊开（在榜题材 / 生产中项目 /
+已发布条数 / 平均 ROI），并在末尾给一行**闭环建议** —— 有自有发行 ROI 就按 ROI 推题材，
+没有就退回行业榜单并**明说依据是行业热度**（「在榜最多」≠「你拍这个赚」，不包装）。
+
+> 链路条与四个页面都**只读**：工作台是全员可见的，而「触发采集 / 记录观察」要 ADMIN/EDITOR。
+> 写操作留在各自模块里，避免在首页开权限口子。链路条也**单独异步加载**，市场接口抖动不会让整页转圈。
+>
+> ⚠ 侧边栏分组顺序**等于该 group 在 `children` 里首次出现的位置**，只改 `meta.group` 字符串
+> 而不挪节点，菜单会静默渲染成乱序而构建照样通过。所以 `router/index.js` 连 `children` 顺序一起重排了。
+
 ## 目录结构
 
 ```
@@ -29,10 +51,12 @@
 ├── ai-drama-backend/        后端
 │   ├── drama-server/          Spring Boot 宿主：REST API / 流水线编排 / 计费域
 │   ├── drama-plugin-api/      插件 SPI（19 个能力接口）
-│   ├── plugins/               9 个插件：mock 三件套 + 硅基流动 + 本地能力（BGM/字幕/技术质检）
-│   │                                       + 火山方舟 + 市场数据源 + WorkBuddy 交接
+│   ├── plugins/               10 个插件：mock 三件套 + 硅基流动 + 本地能力（BGM/字幕/技术质检）
+│   │                                        + 火山方舟 + 真实分发 + 市场数据源
+│   │                                        + 模拟指标 + WorkBuddy 交接
 │   └── docs/                  验证脚本矩阵 + 演示环境说明
 └── ai-drama-frontend/       前端 Vue 3 单页应用（15 个页面）
+    └── scripts/              前端侧门禁（菜单顺序 / 链路条降级）
 ```
 
 ## 快速开始
@@ -86,6 +110,12 @@ bash docs/start-workbuddy.sh          # demo schema + --drama.model.provider=wor
 > 默认档在合成阶段失败**不是 bug**：成片复验门要求产出必须有音轨，而 mock 占位文件没有。
 > demo 档并没有关掉这道门，只是让 mock 真的合成一个带音轨的文件——**复验门本身没有任何特判**。
 
+> **demo 档启动时会补齐演示数据**（`DemoDataBackfill`，全局只跑一次、不随重启叠加）：
+> ① 指标回传（`mock-analytics` 插件按 projectId 派生确定性快照）；
+> ② 历史项目的工序扣费回溯（依据 `task_log` 里真实记录的工序与 provider，账本恒等式不破）；
+> ③ 自有发行观察样本（强制烙 `DEMO_SEED`，界面上打「演示」标签）。
+> 没有这一步，数据分析 / 消费明细 / 自有观察三个页面在演示环境里**永远是白板**——见后端 README §2.13。
+
 > WorkBuddy 档的特别之处在于：它的模型能力**没有可直连的 HTTP 端点**（走客户端 SDK + 同源校验，
 > 官方禁止自建 BFF 转调），所以由插件把请求落成文件、等智能体产出后回写。
 > 等不到就**显式 FAILED**，绝不静默回落 mock。详见
@@ -95,8 +125,8 @@ bash docs/start-workbuddy.sh          # demo schema + --drama.model.provider=wor
 
 | 文档 | 内容 |
 |---|---|
-| [`ai-drama-backend/README.md`](ai-drama-backend/README.md) | 架构、19 个能力 SPI、模型层定价与智能选型、计费域、**人工干预机制**、**WorkBuddy 交接通道** |
-| [`ai-drama-frontend/README.md`](ai-drama-frontend/README.md) | 15 个页面清单、路由守卫、前端约定 |
+| [`ai-drama-backend/README.md`](ai-drama-backend/README.md) | 架构、19 个能力 SPI、模型层定价与智能选型、计费域、**人工干预机制**、**WorkBuddy 交接通道**、**生产复盘 §2.1–§2.13** |
+| [`ai-drama-frontend/README.md`](ai-drama-frontend/README.md) | 15 个页面清单（一条龙分组）、路由守卫、中文化约定、前端侧门禁 |
 | [`ai-drama-backend/docs/演示环境.md`](ai-drama-backend/docs/演示环境.md) | 三个档位（默认 / demo / WorkBuddy）起停与验证脚本用法 |
 | [`ai-drama-backend/docs/WorkBuddy交接通道.md`](ai-drama-backend/docs/WorkBuddy交接通道.md) | 工序→模型全景盘点、交接通道原理、**最简测试方案** |
 
@@ -111,5 +141,14 @@ bash   docs/verify-demo-e2e.sh     # demo 档端到端：11 工序跑到 COMPLET
 bash   docs/verify-manual-override.sh  # 人工干预：契约/回显/覆盖/上传/续跑/撤销
 bash   docs/verify-json-serialization.sh  # Json 对 record 的序列化（纯 JDK，不用起服务）
 bash   docs/verify-workbuddy-bridge.sh     # WorkBuddy 交接通道 33 项（需先 start-workbuddy.sh）
+bash   docs/verify-market-radar.sh         # 市场雷达 30 项：采集/落库/雷达诚实性 + 筛选必须生效
+bash   docs/verify-demo-data.sh            # ★ 每个页面的核心接口都必须有数据；模拟数据必须可辨认
+bash   docs/verify-regression-sweep.sh     # 零成本：provider=mock 串跑 11 项门禁
 bash   docs/verify-all.sh          # 一把梭
+```
+
+前端侧另有一个不依赖后端的静态门禁：
+
+```bash
+cd ai-drama-frontend && node scripts/verify-chain.mjs   # 菜单顺序即链路顺序 + 链路条降级不许谎报
 ```

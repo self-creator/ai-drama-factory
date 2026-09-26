@@ -17,4 +17,7 @@ public interface BillingStageChargeRepository extends JpaRepository<BillingStage
     List<BillingStageCharge> findByCreatedAtGreaterThanEqual(Instant from);
 
     long countByCapability(String capability);
+
+    /** 该项目已计费过多少道工序——demo 回溯补账的幂等判据。 */
+    long countByProjectId(String projectId);
 }

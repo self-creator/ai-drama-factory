@@ -64,8 +64,21 @@
               </el-descriptions>
               <div class="sub-title">能力路由</div>
               <el-table :data="registeredRows" size="small" stripe max-height="260">
-                <el-table-column prop="capability" label="能力" width="200" />
-                <el-table-column prop="providers" label="已注册提供方" min-width="240" />
+                <el-table-column label="能力" width="200">
+                  <template #default="{ row }">{{ capabilityLabel(row.capability) }}</template>
+                </el-table-column>
+                <el-table-column label="已注册提供方" min-width="240">
+                  <template #default="{ row }">
+                    <el-tag
+                      v-for="p in row.providers || []"
+                      :key="p"
+                      size="small"
+                      effect="plain"
+                      style="margin-right: 4px"
+                    >{{ providerLabel(p) }}</el-tag>
+                    <span v-if="!(row.providers || []).length" class="muted">无</span>
+                  </template>
+                </el-table-column>
                 <el-table-column label="状态" width="100">
                   <template #default="{ row }">
                     <el-tag size="small" :type="row.providers.length ? 'success' : 'danger'">
@@ -88,7 +101,7 @@
           <div v-if="mockRows.length" class="tag-cloud">
             <el-tag v-for="m in mockRows" :key="m" type="warning" effect="light">{{ m }}</el-tag>
           </div>
-          <div v-else class="empty-note">没有 mock 覆盖，全部能力都有真实实现</div>
+          <div v-else class="empty-note">没有模拟数据覆盖，全部能力都有真实实现</div>
           <el-divider />
           <div class="sub-title">已加载插件</div>
           <el-table :data="pluginRows" size="small" stripe>
@@ -202,11 +215,15 @@
         <el-card shadow="never">
           <div class="filter-row">
             <el-button type="primary" :icon="Plus" @click="openRateDialog()">新建/更新费率</el-button>
-            <span class="hint">providerId + capability 唯一</span>
+            <span class="hint">平台 + 能力 组合唯一</span>
           </div>
           <el-table :data="rates" size="small" stripe>
-            <el-table-column prop="providerId" label="供应商" min-width="150" />
-            <el-table-column prop="capability" label="能力" min-width="170" />
+            <el-table-column label="平台" min-width="150">
+              <template #default="{ row }">{{ providerLabel(row.providerId) }}</template>
+            </el-table-column>
+            <el-table-column label="能力" min-width="170">
+              <template #default="{ row }">{{ capabilityLabel(row.capability) }}</template>
+            </el-table-column>
             <el-table-column label="成本(分)" width="100">
               <template #default="{ row }">{{ row.costCentsPerCall }}</template>
             </el-table-column>
@@ -377,13 +394,44 @@
     </el-dialog>
 
     <!-- 费率弹窗 -->
-    <el-dialog v-model="rateDialog" title="供应商费率" width="480px">
+    <el-dialog v-model="rateDialog" title="平台费率" width="480px">
       <el-form ref="rateRef" :model="rateForm" :rules="rateRules" label-width="120px">
-        <el-form-item label="供应商 ID" prop="providerId">
-          <el-input v-model="rateForm.providerId" :disabled="!!rateForm.id" />
+        <el-form-item label="平台" prop="providerId">
+          <!-- 可从已注册平台里选（显示中文名），也允许手打未注册的 id；选中后写回的仍是原始 id -->
+          <el-select
+            v-model="rateForm.providerId"
+            :disabled="!!rateForm.id"
+            filterable
+            allow-create
+            default-first-option
+            style="width: 100%"
+            placeholder="选择或输入平台标识"
+          >
+            <el-option
+              v-for="p in allRegisteredProviders"
+              :key="p"
+              :label="providerLabel(p)"
+              :value="p"
+            />
+          </el-select>
         </el-form-item>
         <el-form-item label="能力" prop="capability">
-          <el-input v-model="rateForm.capability" :disabled="!!rateForm.id" placeholder="如 IMAGE_GEN" />
+          <el-select
+            v-model="rateForm.capability"
+            :disabled="!!rateForm.id"
+            filterable
+            allow-create
+            default-first-option
+            style="width: 100%"
+            placeholder="选择或输入能力标识（如 ImageGenerator）"
+          >
+            <el-option
+              v-for="r in registeredRows"
+              :key="r.capability"
+              :label="capabilityLabel(r.capability)"
+              :value="r.capability"
+            />
+          </el-select>
         </el-form-item>
         <el-form-item label="成本(分/次)">
           <el-input-number v-model="rateForm.costCentsPerCall" :min="0" style="width: 100%" />
@@ -414,7 +462,7 @@ import { adminApi, pluginApi } from '@/api/admin'
 import PageHeader from '@/components/PageHeader.vue'
 import ModelConfigPanel from './ModelConfigPanel.vue'
 import { centsToYuan, formatTime } from '@/utils/format'
-import { ROLES, PROJECT_STATUS_TAG } from '@/utils/constants'
+import { ROLES, PROJECT_STATUS_TAG, capabilityLabel, providerLabel } from '@/utils/constants'
 
 const loading = ref(false)
 const reloading = ref(false)
@@ -455,8 +503,8 @@ const rateDialog = ref(false)
 const rateRef = ref()
 const rateForm = reactive({})
 const rateRules = {
-  providerId: [{ required: true, message: '请输入供应商 ID', trigger: 'blur' }],
-  capability: [{ required: true, message: '请输入能力', trigger: 'blur' }],
+  providerId: [{ required: true, message: '请选择或输入平台', trigger: 'change' }],
+  capability: [{ required: true, message: '请选择或输入能力', trigger: 'change' }],
 }
 
 /** ROLES 是 { code: label } 映射，下拉用它的 key */
@@ -469,9 +517,19 @@ const registeredRows = computed(() => {  const reg = health.value?.registered ||
   }))
 })
 
+/** 已注册平台的并集，给费率表单做下拉候选（显示中文名，写回原始 id）。 */
+const allRegisteredProviders = computed(() => {
+  const set = new Set()
+  registeredRows.value.forEach((r) => (r.providers || []).forEach((p) => set.add(p)))
+  return [...set].sort()
+})
+
 const mockRows = computed(() => {
   const mock = health.value?.mockCapabilities || {}
-  return Object.entries(mock).map(([k, v]) => `${k} → ${Array.isArray(v) ? v.join(', ') : v}`)
+  return Object.entries(mock).map(([cap, v]) => {
+    const targets = (Array.isArray(v) ? v : [v]).map(providerLabel).join('、')
+    return `${capabilityLabel(cap)} → ${targets}`
+  })
 })
 
 const pluginRows = computed(() => {
@@ -715,7 +773,7 @@ async function submitRate() {
 }
 
 function removeRate(row) {
-  ElMessageBox.confirm(`确定删除费率「${row.providerId} / ${row.capability}」？`, '删除确认', { type: 'warning' })
+  ElMessageBox.confirm(`确定删除费率「${providerLabel(row.providerId)} / ${capabilityLabel(row.capability)}」？`, '删除确认', { type: 'warning' })
     .then(async () => {
       await adminApi.removeRate(row.id)
       ElMessage.success('已删除')

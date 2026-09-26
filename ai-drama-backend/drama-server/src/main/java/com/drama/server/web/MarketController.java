@@ -2,6 +2,8 @@ package com.drama.server.web;
 
 import com.drama.server.kernel.CapabilityCatalog;
 import com.drama.server.kernel.DramaKernel;
+import com.drama.server.market.MarketCollectService;
+import com.drama.server.market.MarketRadarService;
 import com.drama.server.model.entity.AppUser;
 import com.drama.server.model.entity.MarketOwnObservation;
 import com.drama.server.model.entity.MarketSnapshot;
@@ -46,76 +48,120 @@ public class MarketController {
     private final MarketOwnObservationRepository ownRepo;
     private final DramaKernel kernel;
     private final DramaService dramaService;
+    private final MarketCollectService collectService;
+    private final MarketRadarService radarService;
 
     public MarketController(MarketSnapshotRepository snapshotRepo,
                             MarketOwnObservationRepository ownRepo,
-                            DramaKernel kernel, DramaService dramaService) {
+                            DramaKernel kernel, DramaService dramaService,
+                            MarketCollectService collectService,
+                            MarketRadarService radarService) {
         this.snapshotRepo = snapshotRepo;
         this.ownRepo = ownRepo;
         this.kernel = kernel;
         this.dramaService = dramaService;
+        this.collectService = collectService;
+        this.radarService = radarService;
     }
 
-    /** 数据源状态：是否已加载 MarketDataProvider。 */
+    /** 数据源状态：是否已加载 MarketDataProvider，以及最近采集情况。 */
     @GetMapping("/sources")
     public Map<String, Object> sources() {
         CurrentUser.require();
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("providers", kernel.providerIds(com.drama.plugin.api.Capability.MARKET_DATA_PROVIDER));
+        List<String> providers = kernel.providerIds(com.drama.plugin.api.Capability.MARKET_DATA_PROVIDER);
+        out.put("providers", providers);
         out.put("jobActive", kernel.isJobActive(CapabilityCatalog.JobKey.MARKET_COLLECT));
         out.put("required", catalogRequirements(CapabilityCatalog.JobKey.MARKET_COLLECT));
-        if (kernel.providerIds(com.drama.plugin.api.Capability.MARKET_DATA_PROVIDER).isEmpty()) {
+
+        // 采集健康度：让"为什么没数据"在页面上直接可见，而不是只看一眼空白表格
+        List<LocalDate> dates = snapshotRepo.distinctCollectedDatesDesc();
+        if (dates.isEmpty()) {
+            out.put("neverCollected", true);
+            out.put("hint", "数据源已就绪但从未采集过：点「触发采集」即可拉取当日榜单");
+        } else {
+            LocalDate latest = dates.get(0);
+            out.put("latestCollectedDate", latest);
+            out.put("daysBehind", java.time.temporal.ChronoUnit.DAYS.between(latest, LocalDate.now()));
+            out.put("latestItemCount", snapshotRepo.countByCollectedDate(latest));
+            out.put("latestSources", snapshotRepo.distinctSourcesOfDate(latest));
+        }
+        if (providers.isEmpty()) {
             out.put("empty", "未加载 MarketDataProvider 插件：热榜只能由外部数据源采集，本地不会凭空生成");
         }
         return out;
     }
 
     /**
-     * 行业热榜（最新采集日，或指定日期）。
+     * 行业热榜（最新采集日，或指定日期），支持按赛道 / 题材筛选。
      *
-     * <p>{@code platform} 为空时返回**全部来源合并后再排名**的结果，
-     * 每条带 {@code platforms} 溯源——因为用户问的是"现在火什么"，
-     * 而不是"某个来源的第几名"。
+     * <p><b>★ 修复记录（筛选框点了没反应）</b>：两个筛选参数原来都是"死的"——
+     * <ul>
+     *   <li>{@code platform}：只有在 {@code date != null} 时才走按平台查的分支，
+     *       而前端从不传 {@code date}，于是永远落进"最近一次采集"分支把全量返回，
+     *       选哪个赛道都一个结果；</li>
+     *   <li>{@code genre}：后端**根本没声明这个参数**，Spring 对多余的 query 参数
+     *       是静默丢弃，不报错、不提示。</li>
+     * </ul>
+     * 两者的共同特征是"不报错、只是没效果"，所以修复的同时把
+     * <b>"筛选到底有没有生效"变成可验证的返回值</b>：{@code applied} 回显实际生效的
+     * 条件与采集日、{@code totalBeforeFilter} 给出筛选前条数。只看数字变没变就知道真假。
+     *
+     * <p><b>筛选一律在"该采集日的全量榜单"上做</b>（先取全量、再内存过滤），
+     * 而不是把条件塞进 {@code findXxx}：条件一旦渗进查询，就没法同时算出可选项全集，
+     * 下拉框会在选中之后自我塌缩成只剩一个值（这正是修 bug 前 {@code platformOptions}
+     * 的表现——它从筛选结果现算）。
+     *
+     * <p>{@code platform} 为空时返回该采集日全部赛道的结果，每条带自己的 {@code rank}
+     * ——注意此时 {@code rank} 是**各赛道内部的原始名次**，跨赛道会出现并列，
+     * 不要当成全局第几名读。
      */
     @GetMapping("/rankings")
     public Map<String, Object> rankings(@RequestParam(required = false) LocalDate date,
-                                        @RequestParam(required = false) String platform) {
+                                        @RequestParam(required = false) String platform,
+                                        @RequestParam(required = false) String genre) {
         CurrentUser.require();
 
-        List<MarketSnapshot> snaps;
-        if (date != null && platform != null && !platform.isBlank()) {
-            snaps = snapshotRepo.findByPlatformAndCollectedDateOrderByRankAsc(platform, date);
-        } else if (date != null) {
-            snaps = snapshotRepo.findByCollectedDateOrderByRankAsc(date);
-        } else {
-            // 未指定日期：取最近一次采集（往前找最多 30 天），而不是硬编码"今天"
-            snaps = latestWithin(30);
+        // 先拿该采集日的全量，再过滤 —— 全量同时用来算"可选项全集"
+        List<MarketSnapshot> all = loadDaySnapshots(date);
+        String p = blankToNull(platform);
+        String g = blankToNull(genre);
+
+        List<MarketSnapshot> filtered = new ArrayList<>();
+        for (MarketSnapshot s : all) {
+            if (p != null && !p.equals(s.getPlatform())) {
+                continue;
+            }
+            if (g != null && !g.equals(s.getGenre())) {
+                continue;
+            }
+            filtered.add(s);
         }
 
         List<Map<String, Object>> items = new ArrayList<>();
-        for (MarketSnapshot s : snaps) {
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("id", s.getId());
-            m.put("platform", s.getPlatform());
-            m.put("sourceId", s.getSourceId());
-            m.put("collectedDate", s.getCollectedDate());
-            m.put("rank", s.getRank());
-            m.put("title", s.getTitle());
-            m.put("genre", s.getGenre());
-            m.put("releaseDate", s.getReleaseDate());
-            m.put("heat", s.getHeat());
-            m.put("revenueCents", s.getRevenueCents());
-            m.put("episodeCount", s.getEpisodeCount());
-            items.add(m);
+        for (MarketSnapshot s : filtered) {
+            items.add(snapshotView(s));
         }
+
+        Map<String, Object> applied = new LinkedHashMap<>();
+        applied.put("date", date != null ? date : effectiveDate(all));
+        applied.put("platform", p);
+        applied.put("genre", g);
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("hasData", !items.isEmpty());
         out.put("count", items.size());
+        out.put("totalBeforeFilter", all.size());
+        out.put("applied", applied);
+        // 可选项全集：来自未筛选的当日全量，不随筛选变化（否则下拉会塌缩成一个值）
+        out.put("availablePlatforms", distinctSorted(all, MarketSnapshot::getPlatform));
+        out.put("availableGenres", distinctSorted(all, MarketSnapshot::getGenre));
         out.put("items", items);
         if (items.isEmpty()) {
-            out.put("empty", "暂无热榜数据：请加载 MarketDataProvider 并等待每日 06:30 的采集任务，"
-                    + "或调用 POST /api/market/collect 触发一次");
+            out.put("empty", all.isEmpty()
+                    ? "暂无热榜数据：请加载 MarketDataProvider 并等待每日 06:30 的采集任务，"
+                    + "或调用 POST /api/market/collect 触发一次"
+                    : "该采集日没有符合当前筛选的条目（全量 " + all.size() + " 条），换个赛道或题材试试");
         }
         return out;
     }
@@ -164,19 +210,55 @@ public class MarketController {
         return out;
     }
 
-    /** 手动触发一次采集（需要 MarketDataProvider）。 */
+    /**
+     * 手动触发一次采集。
+     *
+     * <p>★ 修复记录：原实现只返回 {@code {"message":"采集任务已触发"}}，**从未调用
+     * MarketDataProvider.fetch()、也没写过一行库**——所以这个接口永远"成功"而表里永远为空。
+     * 现在它真的执行采集并把条数/来源/失败明细带回来。
+     *
+     * <p>取不到任何数据时**抛异常**而不是返回"已触发"：把失败说成成功，
+     * 正是这个 bug 藏了这么久的原因。
+     */
     @PostMapping("/collect")
-    public Map<String, Object> collect() {
+    public Map<String, Object> collect(@RequestParam(required = false) String platform,
+                                       @RequestParam(required = false) Integer limit) {
         AuthFilter.requireRole(AppUser.Role.ADMIN, AppUser.Role.EDITOR);
-        List<String> providers = kernel.providerIds(com.drama.plugin.api.Capability.MARKET_DATA_PROVIDER);
-        Map<String, Object> out = new LinkedHashMap<>();
-        if (providers.isEmpty()) {
-            throw new IllegalStateException("未加载 MarketDataProvider 插件，无法采集；"
-                    + "请把 market-source 插件 jar 放入 ./plugins 后调用 /api/plugins/reload");
-        }
-        out.put("providers", providers);
-        out.put("message", "采集任务已触发；数据写入后可用 GET /api/market/rankings 查询");
-        return out;
+        MarketCollectService.CollectReport report =
+                collectService.collect(LocalDate.now(), platform, limit == null ? 0 : limit);
+        return report.toMap();
+    }
+
+    /**
+     * 市场雷达：今天与上一个采集日比，谁新上榜、谁掉榜、谁在升、题材怎么变。
+     *
+     * <p>这是「仪表盘」的数据源。没有数据时返回 {@code hasData=false} + 明确说明，
+     * 不会用 0 或空数组冒充"没有变化"。
+     */
+    @GetMapping("/radar")
+    public Map<String, Object> radar() {
+        CurrentUser.require();
+        return radarService.radar();
+    }
+
+    /** 趋势：最近 N 个采集日的条目数与题材构成。 */
+    @GetMapping("/trend")
+    public Map<String, Object> trend(@RequestParam(required = false) String platform,
+                                     @RequestParam(required = false, defaultValue = "14") int days) {
+        CurrentUser.require();
+        return radarService.trend(platform, days);
+    }
+
+    /**
+     * 市场偏好摘要：剧本生成前"该拍什么"的参考。
+     *
+     * <p>返回的 {@code text} 就是注入剧本提示词的那一段；同时给出结构化字段供页面渲染。
+     * 无快照时 {@code available=false}，调用方据此**跳过注入**而不是硬塞一段空话。
+     */
+    @GetMapping("/preference")
+    public Map<String, Object> preference() {
+        CurrentUser.require();
+        return radarService.preferenceBrief();
     }
 
     // ---------------------------------------------------------------- 自有观察
@@ -222,6 +304,9 @@ public class MarketController {
         o.setWindowDays(intOf(body, "windowDays", 1));
         o.setConfidence(str(body, "confidence") != null ? str(body, "confidence") : "MEDIUM");
         o.setNotes(str(body, "notes"));
+        // 人工录入一律记 MANUAL：与 demo 档播种的 DEMO_SEED 分得清，
+        // 否则"编的 ROI"会混进真实画像，下一步该按哪类题材下注就说不清了。
+        o.setSource("MANUAL");
         ownRepo.save(o);
 
         Map<String, Object> out = new LinkedHashMap<>();
@@ -263,6 +348,14 @@ public class MarketController {
         // 没有一条带成本时，整体 ROI 也算不出：返回 null + 说明，而不是编一个 0
         out.put("roi", withCost == 0 ? null : round((double) (revenue - cost) / cost));
         out.put("hasData", !list.isEmpty());
+        // 样本里只要有演示数据就标出来：ROI 是要拿去做下注决策的，
+        // 混着演示值算出来的 ROI 不标，就等于把"编的"当"量到的"用。
+        long demoCount = list.stream().filter(MarketOwnObservation::isDemo).count();
+        out.put("demoSamples", demoCount);
+        out.put("isMock", demoCount > 0);
+        if (demoCount > 0) {
+            out.put("note", "其中 " + demoCount + " 条为演示播种数据（非平台回传），ROI 仅用于展示链路，不可作决策依据");
+        }
         if (withCost == 0) {
             out.put("empty", "没有任何观察记录了成本，无法计算 ROI；请在提交观察时填写 costCents");
         }
@@ -282,6 +375,49 @@ public class MarketController {
     }
 
     // ------------------------------------------------------------------ 内部
+
+    /** 取某采集日的全量榜单；{@code date} 为空则取最近一次有数据的采集日。 */
+    private List<MarketSnapshot> loadDaySnapshots(LocalDate date) {
+        return date != null ? snapshotRepo.findByCollectedDateOrderByRankAsc(date) : latestWithin(30);
+    }
+
+    /** 这批快照实际落在哪个采集日 —— 回显给前端，免得用户以为筛的是"今天"。 */
+    private LocalDate effectiveDate(List<MarketSnapshot> snaps) {
+        return snaps.isEmpty() ? null : snaps.get(0).getCollectedDate();
+    }
+
+    /** 去重 + 排序 + 剔空，用于生成筛选下拉的可选项全集。 */
+    private List<String> distinctSorted(List<MarketSnapshot> snaps,
+                                        java.util.function.Function<MarketSnapshot, String> getter) {
+        return snaps.stream()
+                .map(getter)
+                .filter(v -> v != null && !v.isBlank())
+                .distinct()
+                .sorted()
+                .toList();
+    }
+
+    /** 空白字符串一律当"未筛选"，避免 {@code ?genre=} 这种空参数被当成一个真实取值。 */
+    private String blankToNull(String v) {
+        return (v == null || v.isBlank()) ? null : v;
+    }
+
+    /** 单条快照的对外视图。 */
+    private Map<String, Object> snapshotView(MarketSnapshot s) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", s.getId());
+        m.put("platform", s.getPlatform());
+        m.put("sourceId", s.getSourceId());
+        m.put("collectedDate", s.getCollectedDate());
+        m.put("rank", s.getRank());
+        m.put("title", s.getTitle());
+        m.put("genre", s.getGenre());
+        m.put("releaseDate", s.getReleaseDate());
+        m.put("heat", s.getHeat());
+        m.put("revenueCents", s.getRevenueCents());
+        m.put("episodeCount", s.getEpisodeCount());
+        return m;
+    }
 
     /** 从今天往回找最近一次有数据的采集日，避免"今天没采到就是空列表"。 */
     private List<MarketSnapshot> latestWithin(int lookbackDays) {
@@ -312,6 +448,9 @@ public class MarketController {
         m.put("windowDays", o.getWindowDays());
         m.put("confidence", o.getConfidence());
         m.put("notes", o.getNotes());
+        // 让界面能分辨"编的数"和"量到的数"
+        m.put("source", o.getSource());
+        m.put("isDemo", o.isDemo());
         m.put("roi", o.roi() == null ? null : round(o.roi()));
         return m;
     }

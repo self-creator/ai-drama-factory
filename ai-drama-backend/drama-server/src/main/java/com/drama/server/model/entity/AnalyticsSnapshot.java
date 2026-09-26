@@ -41,6 +41,16 @@ public class AnalyticsSnapshot {
     @Column(nullable = false)
     private LocalDate statDate;
 
+    /**
+     * 数据来源 provider（如 {@code mock-analytics}、真实埋点源）。
+     *
+     * <p>为什么必须落库而不是只记在日志里：模拟指标与真实指标一旦混进同一张表就再也
+     * 分不出来了 —— 市场看盘的 {@code seed-demo} 已经踩过这个坑。有这一列，"这条数字是谁说的"
+     * 才可查、可过滤、可在界面上标出来。
+     */
+    @Column(length = 64)
+    private String providerId;
+
     /** 播放量。 */
     private long views;
 
