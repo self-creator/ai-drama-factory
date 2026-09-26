@@ -138,6 +138,9 @@
                 当前：{{ activePlanName }}
               </el-tag>
             </div>
+            <div class="sub-hint">
+              订阅按用户只维护一行 —— 切换套餐是就地改写当前记录，不新增历史行，所以这张表始终只有当前这一条。
+            </div>
           </template>
           <el-table :data="subscriptions" size="small" stripe>
             <el-table-column label="套餐" min-width="140">
@@ -159,6 +162,20 @@
             </el-table-column>
             <el-table-column label="到期" width="170">
               <template #default="{ row }">{{ formatTime(row.expiresAt) }}</template>
+            </el-table-column>
+            <el-table-column label="切换记录" min-width="180">
+              <template #default="{ row }">
+                <template v-if="row.switchCount">
+                  <span>已切换 {{ row.switchCount }} 次</span>
+                  <div class="dim">
+                    <template v-if="row.previousPlanCode">
+                      上次由「{{ planNameOf(row.previousPlanCode) }}」换入
+                      <template v-if="row.lastSwitchedAt"> · {{ formatTime(row.lastSwitchedAt) }}</template>
+                    </template>
+                  </div>
+                </template>
+                <span v-else class="dim">从未切换</span>
+              </template>
             </el-table-column>
             <el-table-column label="操作" width="100">
               <template #default="{ row }">
@@ -712,6 +729,12 @@ onMounted(loadAll)
   display: flex;
   align-items: center;
   justify-content: space-between;
+}
+.sub-hint {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--el-text-color-secondary);
 }
 .filter-row {
   margin-bottom: 12px;

@@ -242,6 +242,45 @@ async function main() {
     console.log('  [INFO] 选中项与当前套餐不同，跳过该断言')
   }
 
+  hdr('5.5 「我的订阅」表：只维护一行 + 留得住切换痕迹')
+  // 收敛前这里会随切换次数越堆越长（老实现每切一次留一行 CANCELLED，demo 里 admin 曾到 19 行）。
+  const sub = JSON.parse(await evalJs(`JSON.stringify((() => {
+    const card = [...document.querySelectorAll('.el-card')].find(
+      (c) => ((c.querySelector('.card-head') || {}).innerText || '').includes('我的订阅'))
+    if (!card) return { found: false }
+    const rows = [...card.querySelectorAll('.el-table__body tbody tr')]
+    return {
+      found: true,
+      hint: (card.querySelector('.sub-hint')?.innerText || '').replace(/\\s+/g, ' ').trim(),
+      headers: [...card.querySelectorAll('.el-table__header th')].map((th) => th.innerText.trim()).filter(Boolean),
+      rowCount: rows.length,
+      cells: rows.map((tr) => tr.innerText.replace(/\\s+/g, ' ').trim())
+    }
+  })())`))
+  if (!sub.found) {
+    bad('页面上找不到「我的订阅」卡片')
+  } else {
+    console.log('  [INFO] 表头: ' + JSON.stringify(sub.headers))
+    console.log('  [INFO] 数据行数: ' + sub.rowCount)
+    sub.hint.includes('只维护一行')
+      ? ok('卡片写明了"订阅按用户只维护一行"（解释了为什么只有一条记录）')
+      : bad('卡片缺少单行维护的说明文案: ' + sub.hint.slice(0, 60))
+    sub.rowCount === 1
+      ? ok('「我的订阅」只有 1 行（切换不再新增历史行）')
+      : bad(`「我的订阅」有 ${sub.rowCount} 行（期望 1）`)
+    sub.headers.some((h) => h.indexOf('切换记录') >= 0)
+      ? ok('表里有「切换记录」列（复用一行也留得住痕迹）')
+      : bad('缺少「切换记录」列: ' + JSON.stringify(sub.headers))
+    const trace = sub.cells[0] || ''
+    // 用 includes + 单层转义的正则：在 Node 侧正则字面量里写 `\\d` 会变成"字面反斜杠+d"
+    // （踩过一次，出现了一条假的 FAIL）。只有塞进浏览器模板字符串里才需要双反斜杠。
+    const traceOk = trace.includes('从未切换')
+      || (trace.includes('已切换') && /\d+\s*次/.test(trace))
+    traceOk
+      ? ok('切换痕迹已渲染: 「' + trace.slice(0, 60) + '」')
+      : bad('切换痕迹没渲染出来: 「' + trace.slice(0, 80) + '」')
+  }
+
   hdr('6. 控制台与网络')
   const sweep = res.sweep || { errors: [], rejections: [] }
   const errs = [...(sweep.errors || []), ...(sweep.rejections || [])]
