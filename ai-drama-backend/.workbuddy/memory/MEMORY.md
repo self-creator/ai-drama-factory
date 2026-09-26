@@ -38,8 +38,21 @@
 | `docs/verify-demo-live.sh` | 同上但**只测不启**，直打已跑的 8080 |
 | `docs/verify-plan-grant-once.sh` | 套餐首赠幂等 + 注册期初积分入账本 |
 | `docs/verify-frontend-e2e.sh` | 默认档 68 项（含"复验门正确拒绝无声成片"） |
+| `docs/verify-manual-override.sh` | 人工干预 37 项：契约/回显/文本覆盖/素材上传/优化/应用续跑/撤销（**只测不启**） |
+| `docs/verify-json-serialization.sh` | `Json.write` 对 record/枚举的序列化 26 项，**纯 JDK，不起服务、不连库** |
+| `docs/verify-regression-sweep.sh` | 零成本回归总门 11 项（含**能力接口数 = 19**，新增能力后要同步改这里） |
+| `docs/ui-manual-override.mjs` | 真浏览器点人工干预面板 28 项（创建项目→优化→保存→撤销→抓控制台/4xx） |
 | `docs/verify-all.sh` | 一把梭 |
 - 真浏览器脚本需 `NODE_PATH=<node_modules>` 前缀。
+- **跑脚本时留意它是否需要服务在跑**：`verify-manual-override.sh` / `verify-api-sweep.py` /
+  `verify-demo-live.sh` / `verify-regression-sweep.sh` 都是"只测不启"，依赖已跑起来的 8080。
+
+## 脚本输出的编码坑（踩过，很浪费时间）
+- **JDK 18+ 的 `stdout.encoding` 与 `file.encoding` 是两个独立属性**。只设 `-Dfile.encoding=UTF-8`
+  没用，`System.out` 仍走本地编码（本机 GBK）；于是同一个脚本的输出里，
+  bash `echo` 的是 UTF-8、Java 打的是 GBK，**怎么显示都有一半乱码**。
+  正确写法：`java -Dstdout.encoding=UTF-8 -Dfile.encoding=UTF-8 ...`。
+- 用 Bash 工具读输出时，落盘成文件再用 `python -c "open(p,encoding='utf-8')..."` 解码最稳。
 
 ## 核心业务不变量（改代码别破坏）
 1. **余额变动必须落 `billing_credit_txn`**，否则 `GET /api/credits` 的 `balanced` 会变 false。
@@ -53,6 +66,18 @@
    （`overwrite=true`）拷到 `drama-server/plugins/`。改插件代码后**必须重新 `mvn package`**，
    否则宿主加载旧包（症状：改了代码完全没生效）。
 5. **探产物必须 `ffmpeg -loglevel info`**：`Duration`/`Audio:` 是 info 级，用 `error` 会全部丢失。
+6. **SPI 层 DTO 全是 record ⇒ `Json.write` 必须能序列化 record**。
+   `drama-plugin-api` 的 `Json.writeValue` 曾漏掉 record 分支，落到 `String.valueOf` 兜底，
+   插件产出变成 `ScriptDto[title=…]` 这种 Java `toString()` 文本（**不是 JSON**）。
+   这个故障不崩溃、流水线照跑、接口全绿，只让"依赖 payload 是合法 JSON"的地方悄悄失效
+   （剧本页签空白、人工干预面板无法逐字段编辑）。**改 `Json` 后必须跑
+   `docs/verify-json-serialization.sh`**。
+   · 序列化 record 用 Java 16+ 的 `getRecordComponents()` 反射，**刻意不引 Jackson**
+     （SPI 层是插件独立 classloader，第三方依赖版本打架的代价大于手写）。
+   · 非 public record 要 `accessor.setAccessible(true)` 兜底（三方插件可能这么写）。
+   · 枚举输出 `name()` 而不是 `Enum.toString()`。
+   · **断言"有内容"不等于断言"内容是对的"**：老门的断言只有"回显长度 > 50"，
+     而坏掉的 `toString()` 文本有 668 字符、**比正确 JSON 还长**，所以照样通过。
 
 ## 写验证脚本的硬要求
 - **每条断言都必须有失败分支**。只写 `if ... then ok` 的软断言比没有断言更危险——
@@ -69,8 +94,15 @@
   重置：`DROP SCHEMA demo CASCADE;` + 删 `drama-server/data-demo/`。
 
 ## Git 仓库与远程备份
-- **仓库根是 `D:/project/code`（不是 `ai-drama-backend/`）**：前端在平级的 `../ai-drama-frontend`，
-  一个仓库同时管住前后端。首次提交 262 文件 / 28882 行 / 1.06 MB 纯源码。
+- **★ 仓库根已迁到 `D:/project/code/ai-drama`（monorepo）**，布局：
+  - `ai-drama/ai-drama-backend/` ← 后端（本目录）
+  - `ai-drama/ai-drama-frontend/` ← 前端（**不再**是平级的 `D:/project/code/ai-drama-frontend`）
+  - `ai-drama/README.md` ← GitHub 首页用的 monorepo 根 README
+  > 迁移发生在 2026-09-26 08:06~08:10。旧路径 `D:/project/code/ai-drama-backend`、
+  > `D:/project/code/ai-drama-frontend` 是**半搬完的残壳**（只剩被运行进程锁住的
+  > `drama-server/{plugins,target}`、前端 `.vite`/`node_modules`），别再往那里写代码。
+  > 迁移之所以卡住，就是因为跑着的后端 JVM 与 Vite dev server 持有文件句柄——
+  > **搬迁/改名这类操作前，必须先停掉 8080 与 5173 上的进程**。
 - 仓库级配置已写死：`core.quotepath=false`（中文文件名正常显示）、`core.autocrlf=false`
   （**否则 `docs/*.sh` 被转成 CRLF 后跑不起来**）。
 - 忽略清单：`.tools/`(317MB 工具包)、`**/target/`、`node_modules/`、`data/`、`data-demo/`、
@@ -80,6 +112,12 @@
   `http.sslVerify` 保持 true。**前提是 Steam++ 在运行**——它占 80/443 做反代，
   hosts 劫持块由它维护，**不要删**（删了它自己写回，且没它反代 GitHub 反而完全不通）。
 - `application.yml` 的库口令已改为 `${DB_PASSWORD:Pg735415@dsoft}`。
+- `.workbuddy/memory/*.md` 是**被 git 跟踪的**（本目录，即 `ai-drama-backend/.workbuddy/`）。
+  · 历史上仓库根还残留过一份 `.workbuddy/memory/2026-09-25.md`（1104 字节的旧存根，
+    仓库根曾是 `D:/project/code` 时提交进去的），搬迁后表现为 ` D`。已 `git rm --cached` 摘掉，
+    并在 `.gitignore` 加 `/.workbuddy/`（**开头斜杠锚定**，否则会连本目录一起忽略）。
+  · **这条 `D` 不是数据丢失**：正文在 `ai-drama-backend/.workbuddy/memory/`，另有本机副本在
+    `D:/project/code/.workbuddy/memory/`。
 
 ## .gitignore 铁律
 - **.gitignore 不支持行尾注释**：写成 `path/   # 说明` 会把整行（含注释）当作匹配模式，

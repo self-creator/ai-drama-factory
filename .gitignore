@@ -31,6 +31,11 @@ ai-drama-frontend/dist-ssr/
 ai-drama-frontend/.vite/
 ai-drama-frontend/*.timestamp-*.mjs
 
+# ---------- 仓库根 ----------
+# 只忽略「仓库根下」的 .workbuddy/（历史遗留）；各子工程内的 .workbuddy/ 仍需入库。
+# 开头的斜杠是锚定，写 `/.workbuddy/` 才不会连 ai-drama-backend/.workbuddy/ 一起忽略掉。
+/.workbuddy/
+
 # ---------- 通用 ----------
 .DS_Store
 Thumbs.db

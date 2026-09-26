@@ -16,7 +16,8 @@
 
 | 设计要点 | 说明 |
 |---|---|
-| **插件化** | 18 个能力 SPI，宿主只认接口。把 mock 换成真实厂商（硅基流动 / 火山方舟）**不用改宿主一行代码** |
+| **插件化** | 19 个能力 SPI，宿主只认接口。把 mock 换成真实厂商（硅基流动 / 火山方舟）**不用改宿主一行代码** |
+| **人在环上** | 11 道工序**每一道都留了人工入口**：可改文本、可传素材，注入后仍是标准产物，下游插件与计费零改动 |
 | **事件驱动** | 阶段事件广播；日志落库 / 状态回写 / 计费扣费 / 站内通知 / 预算告警都是独立监听器，换消息中间件不影响业务 |
 | **计费域独立** | 计费刻意**不进**插件体系——平台自己的商业模式不该能被"摘掉一个插件"给摘掉 |
 | **成本可溯源** | 三家模型平台的计价口径统一折算成"单次调用约多少钱"参与排序，原始单价与来源链接原样保留 |
@@ -27,7 +28,7 @@
 .
 ├── ai-drama-backend/        后端
 │   ├── drama-server/          Spring Boot 宿主：REST API / 流水线编排 / 计费域
-│   ├── drama-plugin-api/      插件 SPI（18 个能力接口）
+│   ├── drama-plugin-api/      插件 SPI（19 个能力接口）
 │   ├── plugins/               7 个插件：mock 三件套 + 真实模型 + 火山方舟 + 市场数据源
 │   └── docs/                  验证脚本矩阵 + 演示环境说明
 └── ai-drama-frontend/       前端 Vue 3 单页应用（15 个页面）
@@ -86,7 +87,7 @@ java -jar target/drama-server-1.0.0.jar --spring.profiles.active=demo --server.p
 
 | 文档 | 内容 |
 |---|---|
-| [`ai-drama-backend/README.md`](ai-drama-backend/README.md) | 架构、18 个能力 SPI、模型层定价与智能选型、计费域 |
+| [`ai-drama-backend/README.md`](ai-drama-backend/README.md) | 架构、19 个能力 SPI、模型层定价与智能选型、计费域、**人工干预机制** |
 | [`ai-drama-frontend/README.md`](ai-drama-frontend/README.md) | 15 个页面清单、路由守卫、前端约定 |
 | [`ai-drama-backend/docs/演示环境.md`](ai-drama-backend/docs/演示环境.md) | demo 档重置与验证脚本用法 |
 
@@ -98,5 +99,7 @@ java -jar target/drama-server-1.0.0.jar --spring.profiles.active=demo --server.p
 python docs/verify-api-sweep.py    # 前端每个 API 调用打一遍真后端
 node   docs/ui-sweep.mjs           # 真浏览器逐页巡检所有路由
 bash   docs/verify-demo-e2e.sh     # demo 档端到端：11 工序跑到 COMPLETED
+bash   docs/verify-manual-override.sh  # 人工干预：契约/回显/覆盖/上传/续跑/撤销
+bash   docs/verify-json-serialization.sh  # Json 对 record 的序列化（纯 JDK，不用起服务）
 bash   docs/verify-all.sh          # 一把梭
 ```

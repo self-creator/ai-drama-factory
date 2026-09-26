@@ -15,7 +15,7 @@ Java 21 + Spring Boot 3.3 + **PF4J 插件容器 + Cordis 响应式内核** + 事
 │  监听器: 日志落库 / 状态回写 / 计费扣费 / 通知 / 预算告警    │
 │                                                            │
 │  ┌── Cordis 内核（com.drama.server.kernel）──────────────┐  │
-│  │ CapabilityCatalog：18 个能力接口 + 11 阶段 + 4 定时任务│  │
+│  │ CapabilityCatalog：19 个能力接口 + 11 阶段 + 4 定时任务│  │
 │  │ DramaKernel：能力＝响应式 coeffect（provider 撤走→drain）│ │
 │  └───────────────────────────────────────────────────────┘  │
 │  PluginRegistry（PF4J JarPluginManager）                    │
@@ -31,8 +31,9 @@ Java 21 + Spring Boot 3.3 + **PF4J 插件容器 + Cordis 响应式内核** + 事
 
 - **插件化**：所有 AI 能力（编剧、合规、角色、分镜、文生图、图生视频、TTS、配乐、字幕、合成）都是插件。
   server 只认 `drama-plugin-api` 中的能力接口，替换真实厂商时零改 server 代码。
-  **SPI 共 18 个**：生产/分析类 + 4 个运营类（`DistributionPlatform`、`AnalyticsProvider`、`Translator`、`ContentMetaGenerator`）
-  + `MarketDataProvider`（市场看盘数据源，SPI 化以便接第三方）。
+  **SPI 共 19 个**：生产/分析类 + 4 个运营类（`DistributionPlatform`、`AnalyticsProvider`、`Translator`、`ContentMetaGenerator`）
+  + `MarketDataProvider`（市场看盘数据源，SPI 化以便接第三方）
+  + `TextOptimizer`（文本优化，供人工干预面板逐段润色 —— 见「人工干预」一节）。
 - **事件驱动**：阶段完成/失败、媒体产出、整剧终态、分发成功全部以 Spring 事件广播；
   日志、状态回写、站内通知（UP-05）、预算告警（VG-08）、指标回传（DA）都是独立监听器，换 Kafka/RocketMQ 或加实时推送不影响业务。
 - **计费域刻意不进插件体系**（`com.drama.server.billing` + 7 张 `billing_*` 表）：它是平台自身的商业模式，
@@ -152,6 +153,58 @@ bash docs/verify-real-assets.sh      # ~2 积分：retry fromStage=TTS，验真�
 bash docs/verify-regression-sweep.sh # 零成本：以 provider=mock 串跑 7 个回归套件
 ```
 
+## 人工干预：把任意一道工序的接口交给人
+
+**为什么必须有这个能力**：只给一个题材就让机器一路跑到底，质量是不可控的 ——
+剧本跑偏了没人拦、某个镜头的画面不满意只能整条重跑、配音情绪不对也只能忍。
+机器擅长规模，人擅长判断，所以流水线的**每一道工序都开一个口子**。
+
+核心设计只有一句话：**人工产物沿用 `StageOutcome` 的形态进入 `PipelineContext`，和插件产出走完全相同的下游路径。**
+于是不需要新造一条"人工流水线"，下游插件、处理器、质检、计费**一行都不用改**，
+人工插入也不会变成绕过质检或费用计算的旁路。
+
+### 11 道工序分成两类，各有各的干预方式
+
+| 类别 | 工序 | 干预方式 |
+|---|---|---|
+| **文本类（5）** | 剧本生成 / 合规检查 / 角色设定 / 分镜拆解 / 质量门禁 | 提交结构化 JSON（可整段替换，也可逐字段让 AI 改写） |
+| **素材类（6）** | 文生图（首帧）/ 图生视频 / 配音合成 / BGM 配乐 / 字幕生成 / 成片合成 | 上传自己的文件，可按**集/场**精确替换 |
+
+文本类要求提交合法 JSON —— 这份东西会直接喂给下游插件，
+存进去一段坏 JSON 的后果是"流水线跑到一半才炸"，而且报错点离用户的操作十万八千里，所以在这里就拦住。
+
+素材类上传做了三件超出"存个文件"的事，每一件都是为了让用户**立刻看得见**：
+
+1. 落 `media_asset`（`providerId=manual`）⇒ 资产列表、下载、导出都认它；
+2. 回写 `drama_scene` 对应字段 ⇒ 切到「分集分场」当场显示自己传的素材；
+3. 写覆盖行 ⇒ 重跑时人工产物成为该工序的产出。
+
+### 一次典型操作
+
+```
+选工序 →（文本）改 JSON /（素材）上传文件 → 保存 → 点「应用并从「下一道」续跑」
+```
+
+「应用并续跑」= `retry(fromStage = 下一道工序)`，也就是**跳过了刚被你替代的那一环**，
+而不是重跑一遍再把你的内容盖掉。最后一道（成片合成）则直接标记完成，不会再往下发 `retry`。
+`COMPLETED` 的项目也允许应用（改完可以不重跑全流程）。
+
+### 不该被隐藏的事实，界面上都写着
+
+- **mock 档不读上游**。mock 插件各自造数据，不消费 `request.upstreamJson()`。
+  所以 mock 档下你在 SCRIPT 里写的东西会被记录、会传给下游、会进日志，但 mock 的合规/分镜**不会因此改变**。
+  面板会用红字说清这一点，并告诉你「想让改动真正落到产物上，去模型中心把能力切到真实 provider」。
+- **当前生效的是人工还是 AI**：`edit-context` 的 `currentSource` 回显 `MANUAL`/`AI`，
+  回显优先给人工稿。这一点必须做对 —— 否则用户改过之后重新打开页面看到 AI 的旧稿，会以为自己的修改丢了。
+- **文本优化只返回候选，不落库**。采纳与否由用户点「保存文本」决定。
+  优化采用**逐段改写**而不是把整份 JSON 丢给 LLM —— 后者在 JSON 末尾多写一句话就会让结构非法。
+- **每一次注入都写 `task_log`**（「本轮生产采用 N 道工序的人工产物：…」），事后可查这一轮为什么不一样。
+
+### AI 文本优化（SPI `TextOptimizer`）
+
+新增的第 19 个能力接口。三个 provider 按 `order()` 排序：`silflow(100)` → `volc-ark(110)` → `mock-script(900)`，
+真实 provider 缺席时回落本地规则改写，并在 `notes` 里**明说"这是 mock 的离线规则实现，不是大模型润色"**。
+
 ## API 速览
 
 | 方法 | 路径 | 说明 |
@@ -170,6 +223,14 @@ bash docs/verify-regression-sweep.sh # 零成本：以 provider=mock 串跑 7 �
 | GET  | /api/dramas/{id}/export/film/{eid} | 下载单集成片（mp4） |
 | GET  | /api/dramas/{id}/export/package | 整剧 ZIP 导出 |
 | GET  | /api/dramas/{id}/assets/{aid}/download | 单个媒体资产下载 |
+| GET  | /api/dramas/{id}/overrides/contracts | 11 道工序的干预契约（能改什么、什么格式、为什么值得改） |
+| GET  | /api/dramas/{id}/overrides | 已生效的人工覆盖清单 |
+| GET  | /api/dramas/{id}/stages/{stage}/edit-context | 编辑上下文（当前生效产物 + `currentSource` + `currentPayloadValid` + 该工序已产出素材） |
+| PUT  | /api/dramas/{id}/stages/{stage}/override | 提交文本覆盖（必须是合法 JSON） |
+| POST | /api/dramas/{id}/stages/{stage}/override/upload | 上传素材覆盖（multipart，可选 `episodeNo`/`sceneNo`） |
+| DELETE | /api/dramas/{id}/stages/{stage}/override | 撤销覆盖（不传集/场号则整道撤销） |
+| POST | /api/dramas/{id}/stages/{stage}/apply | **应用人工产物并从下一道续跑**（末道则标记完成） |
+| POST | /api/dramas/{id}/stages/{stage}/optimize | 文本优化（只返回候选，不落库） |
 | GET/POST/PATCH/DELETE | /api/admin/users · /api/admin/teams · /api/admin/assets | 管理员 CRUD |
 
 ## 如何接入真实 AI 能力（写一个新插件）
@@ -199,7 +260,7 @@ javac 就**不再从 classpath 自动探测其它处理器**。所以：
 </annotationProcessorPaths>
 ```
 
-另外，PF4J 要求 `@Extension` 的实现类**必须实现 `org.pf4j.ExtensionPoint`**——本项目的 18 个 SPI
+另外，PF4J 要求 `@Extension` 的实现类**必须实现 `org.pf4j.ExtensionPoint`**——本项目的 19 个 SPI
 接口（`ScriptGenerator` 等）已全部 `extends ExtensionPoint`。若漏了，编译期会直接报
 `is not an extension (it doesn't implement ExtensionPoint)`。
 
@@ -312,6 +373,24 @@ ffmpeg 每 0.5 秒输出一行进度，**写满 OS 管道缓冲区（约 64KB）
   ⇒ **这个项目再也跑不起来**，只能手改库。
 - **修法**：启动自愈 `OrphanRunRecovery`，把遗留 `RUNNING` 收敛为 `FAILED`。
 
+### 2.9 `Json.write` 漏了 record 分支 ⇒ 插件产出静默降级成 `toString()`
+
+- **现象**：`drama-plugin-api` 的 SPI 层 DTO（`ScriptDto`/`StoryboardDto`/`ComplianceDto`/`SubtitleDto`）全是 record，
+  而手写的 `Json.writeValue` 只有 `String/Number/Map/Iterable/数组` 分支，record 落到 `String.valueOf` 兜底，
+  于是插件产出的 payload 变成 `ScriptDto[title=字段统计, logline=…]` 这种 **Java `toString()` 文本**。
+- **为什么能躺很久**：它不崩溃。流水线照跑（mock 的 `parse()` 有兼容分支）、计费照扣、接口全绿、日志无异常。
+  只有依赖"payload 是合法 JSON"的地方悄悄失效：
+  - 详情页「剧本 / 角色」页签一片空白（前端 `parseJsonSafely` 返回 `null`）；
+  - 人工干预面板回显一坨没法编辑的字符串，**逐字段优化列表只有 1 行**（整个 payload 被当成一个字符串叶子）。
+- **为什么先前的回归门没抓到**：那道门的断言是"回显了 AI 剧本原文（长度 > 50）"——
+  `toString()` 文本有 668 字符，**比正确的 JSON 还长，所以照样通过**。
+  > 断言了"有内容"不等于断言了"内容是对的"。这类"存在性断言"对格式类缺陷天然是瞎的。
+- **修法**：`Json.writeValue` 增加 `record` 分支（Java 16+ 的 `getRecordComponents()` 反射读组件，
+  含包级私有 record 的可访问性兜底）与 `enum` 分支（输出 `name()` 而不是 `Enum.toString()`）。
+  **刻意不引 Jackson**：SPI 层是插件独立 classloader，第三方依赖版本打架的代价大于手写序列化。
+- **门禁**：`docs/verify-json-serialization.sh`（纯 JDK 26 项断言，不需要起服务）+
+  `verify-manual-override.sh` 里新增的 `currentPayloadValid` / 文本叶子数 ≥ 8 / 无 `ScriptDto[` 残留 3 条。
+
 ## 三、体验层：用户看得见的问题
 
 ### 3.1 导出成片 404
@@ -369,7 +448,7 @@ bash docs/verify-regression-sweep.sh   # 零成本：provider=mock 串跑 11 项
 | 门禁项 | 覆盖 | 期望 |
 |---|---|---|
 | 插件装载与能力登记 | 防 §2.1 硬编码清单 ⇒ 静默回落 mock | `登记能力 > 0`，且生产类能力含非 mock provider |
-| 内核需求单元 | 11 阶段 + 4 定时 = 15；能力接口 18 | 数字完全相等 |
+| 内核需求单元 | 11 阶段 + 4 定时 = 15；能力接口 19 | 数字完全相等 |
 | 多 provider 路由 | 同名能力多 provider，按 `order()` 排序 | `ScriptGenerator: [silflow, volc-ark, mock-script]` |
 | 无数据不造假 | §3.2 / §3.4 | 无数据时 `hasData=false`，不画假曲线 |
 | 全链路 11 道工序 | mock 串跑 SCRIPT→SUBTITLE | 至少 9 道完成 |
