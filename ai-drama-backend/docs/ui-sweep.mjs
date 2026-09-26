@@ -166,9 +166,18 @@ async function main() {
   console.log('  前端真浏览器巡检（Edge headless）目标: ' + APP)
   console.log('='.repeat(74))
 
+  // 良性噪声白名单（**必须显式列举**，不做模糊静默）：
+  // ResizeObserver 的 "loop completed with undelivered notifications" 是规范允许的
+  // 通知时序告警——没有异常、页面照常渲染，但 Element Plus 的 el-table/el-dialog
+  // 频繁改尺寸时浏览器会以 window.error 抛出。
+  // 不过滤掉的话，这条噪声会让每次巡检都"1 个有问题"，久了真错误就没人看了。
+  const BENIGN_ERR = [/ResizeObserver loop/i];
+
   for (const [path, name] of routes) {
     const v = await visit(path)
-    const errs = [...(v.sweep?.errors || []), ...(v.sweep?.rejections || [])]
+    const rawErrs = [...(v.sweep?.errors || []), ...(v.sweep?.rejections || [])]
+    const benign = rawErrs.filter((e) => BENIGN_ERR.some((re) => re.test(String(e))))
+    const errs = rawErrs.filter((e) => !BENIGN_ERR.some((re) => re.test(String(e))))
     const warns = v.sweep?.warns || []
     const issues = []
     if (v.path !== path && !path.includes('__no_such')) issues.push(`路由被重定向到 ${v.path}`)
@@ -183,6 +192,7 @@ async function main() {
     if (v.netBad.length) console.log(`    接口失败: ${v.netBad.map((b) => b.status + ' ' + b.url).join(', ')}`)
     if (errs.length) for (const e of errs.slice(0, 4)) console.log(`    控制台错误: ${String(e).slice(0, 220)}`)
     if (v.toastErr.length) console.log(`    页面弹错: ${v.toastErr.join(' | ').slice(0, 220)}`)
+    if (benign.length) console.log(`    (良性噪声 ${benign.length} 条，已按白名单忽略：ResizeObserver loop)`)
     if (warns.length && !errs.length) console.log(`    (警告 ${warns.length} 条，已忽略)`)
     console.log(`    首屏文本: ${v.text.replace(/\s+/g, ' ').slice(0, 130)}`)
 

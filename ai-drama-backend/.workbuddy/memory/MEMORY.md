@@ -36,12 +36,13 @@
 | `docs/ui-plan-picker.mjs` | 真浏览器点「选套餐 → 点订阅」交互 |
 | `docs/verify-demo-e2e.sh` | demo 档端到端（自带起停，**端口占用会失败**） |
 | `docs/verify-demo-live.sh` | 同上但**只测不启**，直打已跑的 8080 |
-| `docs/verify-plan-grant-once.sh` | 套餐首赠幂等 + 注册期初积分入账本 |
+| `docs/verify-plan-grant-once.sh` | 套餐首赠幂等 + 注册期初积分入账本 + **订阅行数不随切换增长** |
 | `docs/verify-frontend-e2e.sh` | 默认档 68 项（含"复验门正确拒绝无声成片"） |
 | `docs/verify-manual-override.sh` | 人工干预 37 项：契约/回显/文本覆盖/素材上传/优化/应用续跑/撤销（**只测不启**） |
 | `docs/verify-json-serialization.sh` | `Json.write` 对 record/枚举的序列化 26 项，**纯 JDK，不起服务、不连库** |
 | `docs/verify-regression-sweep.sh` | 零成本回归总门 11 项（含**能力接口数 = 19**，新增能力后要同步改这里） |
 | `docs/ui-manual-override.mjs` | 真浏览器点人工干预面板 28 项（创建项目→优化→保存→撤销→抓控制台/4xx） |
+| `docs/ui-plan-picker.mjs` | 真浏览器点「选套餐 → 点订阅」27 项（含**我的订阅只 1 行 + 切换痕迹已渲染**） |
 | `docs/verify-all.sh` | 一把梭 |
 - 真浏览器脚本需 `NODE_PATH=<node_modules>` 前缀。
 - **跑脚本时留意它是否需要服务在跑**：`verify-manual-override.sh` / `verify-api-sweep.py` /
@@ -58,15 +59,25 @@
 1. **余额变动必须落 `billing_credit_txn`**，否则 `GET /api/credits` 的 `balanced` 会变 false。
    注册赠送、管理后台建号、套餐首赠、充值、阶段扣费——全都要走 `CreditService`。
 2. **套餐首赠「每用户 × 每套餐」只发一次**，判据是账本里有没有该套餐的 `PLAN_GRANT` 流水
-   （不是订阅表标志位，订阅行会被 CANCELLED 替换而流水不会）。
-   反复订阅同一套餐不该涨余额；「已是当前套餐」的重复提交是 no-op。
-3. **默认档 mock 成片无音轨 ⇒ COMPOSE 明确失败是正确行为**（README:370 §1.1 复验门）。
+   （**不是**订阅表的行或标志位）。反复订阅同一套餐不该涨余额；「已是当前套餐」的重复提交是 no-op。
+   · **正因为判据在账本，订阅行才可以被安全地复用/收敛** —— 两者完全解耦。
+3. **订阅按 owner 只维护一行**：切换套餐是**就地改写**那一行（`planCode`/`startedAt`/`expiresAt`），
+   **不是**"旧行置 CANCELLED + 插新行"。老实现让 `billing_subscription` 随切换次数线性增长
+   （demo 里 admin 一个人堆了 19 行），「我的订阅」表格越点越长。
+   · 切换痕迹记在同一行：`previousPlanCode` / `switchCount` / `lastSwitchedAt`。
+   · `GET /api/subscriptions` **只返回当前订阅**（ACTIVE 优先，否则最近一行），最多 1 条。
+   · `subscribe()` 顺带把**多条 ACTIVE** 的历史脏数据收敛（`superseded=N`）——老实现每切一次留一行，
+     理论上会撞出"多条生效订阅"。这是自愈，不需要单独的数据订正脚本。
+   · 旧的历史行**刻意不删**（审计留痕），只是不再出现在接口里；真要清就 `DROP SCHEMA demo CASCADE`。
+   · ⚠️ `spring.jackson.default-property-inclusion=non_null`：`previousPlanCode` 之类为 null 时
+     **键会整个消失**，前端/脚本一律用 `row.xxx`（undefined 安全）或 `d.get('xxx')` 读。
+4. **默认档 mock 成片无音轨 ⇒ COMPOSE 明确失败是正确行为**（README:370 §1.1 复验门）。
    demo 档不是关掉这道门，而是让 mock 真的 ffmpeg 合成带音轨的 mp4。**门本身没有特判**。
-4. **插件 jar 由构建自动刷新**：7 个插件 pom 各带 `maven-resources-plugin:copy-resources`
+5. **插件 jar 由构建自动刷新**：7 个插件 pom 各带 `maven-resources-plugin:copy-resources`
    （`overwrite=true`）拷到 `drama-server/plugins/`。改插件代码后**必须重新 `mvn package`**，
    否则宿主加载旧包（症状：改了代码完全没生效）。
-5. **探产物必须 `ffmpeg -loglevel info`**：`Duration`/`Audio:` 是 info 级，用 `error` 会全部丢失。
-6. **SPI 层 DTO 全是 record ⇒ `Json.write` 必须能序列化 record**。
+6. **探产物必须 `ffmpeg -loglevel info`**：`Duration`/`Audio:` 是 info 级，用 `error` 会全部丢失。
+7. **SPI 层 DTO 全是 record ⇒ `Json.write` 必须能序列化 record**。
    `drama-plugin-api` 的 `Json.writeValue` 曾漏掉 record 分支，落到 `String.valueOf` 兜底，
    插件产出变成 `ScriptDto[title=…]` 这种 Java `toString()` 文本（**不是 JSON**）。
    这个故障不崩溃、流水线照跑、接口全绿，只让"依赖 payload 是合法 JSON"的地方悄悄失效
@@ -86,6 +97,11 @@
 - 取 id 别用贪婪 `sed 's/.*"id":"\([^"]*\)".*/\1/'`（会吃到嵌套对象里的 id）；
   用 `grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4`。
 - 回放类脚本必须**幂等**（没有删除接口的资源要先 GET 判断）。
+- **良性噪声要按"显式白名单"隔离，而不是模糊静默**：`ui-sweep.mjs` 曾因
+  `ResizeObserver loop completed with undelivered notifications` 每次都报"1 个有问题"
+  （Element Plus 表格改尺寸触发，规范允许、无功能影响）。修法是逐条列举的字符串白名单 +
+  单独打印"良性噪声 N 条"，**不是**把 `window.error` 整个忽略——否则真错误也跟着消失。
+  一条永远为红的门，等价于没有门。
 
 ## 环境档位
 - **默认档**：PG `public` schema + `./data/`，mock 成片 180B 无音轨。

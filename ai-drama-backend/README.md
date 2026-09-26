@@ -96,8 +96,14 @@ POST /api/models/probe?providerId=&capability=  （ADMIN）★ 单能力连通�
 - 演示账号（首次启动自动创建）：`admin/admin123`（管理员）、`editor/editor123`（编辑）、`reviewer/reviewer123`（审核员）。
 - **套餐赠送积分「每用户 × 每套餐」只发一次**：`POST /api/subscriptions` 的赠送是幂等的
   （判据 = 账本里有没有该套餐的 `PLAN_GRANT` 流水），取消订阅、来回切换套餐都不会重复到账；
-  「已是当前套餐」的重复提交直接 no-op，不新建订阅行。前端用 `GET /api/subscriptions/plan-grants`
+  「已是当前套餐」的重复提交直接 no-op，不改订阅行。前端用 `GET /api/subscriptions/plan-grants`
   把已领过的套餐标出来。想再拿积分只能走充值。
+- **订阅按 owner 只维护一行**：切换套餐是**就地改写**那一行（`planCode`/`startedAt`/`expiresAt`），
+  **不是"旧行置 CANCELLED + 插新行"**——后者会让 `billing_subscription` 随切换次数线性增长
+  （demo 里 admin 一个人曾堆到 19 行），「我的订阅」表格越点越长。
+  切换痕迹记在同一行的 `previousPlanCode` / `switchCount` / `lastSwitchedAt` 上；
+  `GET /api/subscriptions` 只返回**当前订阅**（最多 1 条），不再吐一堆陈年 CANCELLED 行。
+  **积分幂等与订阅行的增减完全解耦**（判据在账本，不在订阅行）——这正是订阅行可以被安全复用/收敛的前提。
 - **任何余额变动都必须落一条 `billing_credit_txn`**，包括注册赠送与管理后台建号——
   绕过账本会立刻让 `GET /api/credits` 报 `balanced=false`（对账恒等式的设计压力）。
 - 分发插件 `mock-distribution-plugin` 提供抖音/快手/微信视频号/TikTok 四个 Mock 平台（约 8% 概率模拟限流失败以演示重试）。
@@ -110,9 +116,12 @@ POST /api/models/probe?providerId=&capability=  （ADMIN）★ 单能力连通�
 ```bash
 mvn clean package -DskipTests
 
-# 插件 jar 必须显式拷到运行目录的 plugins/（mvn package 不会自动部署）
-cp plugins/*/target/*.jar drama-server/plugins/
-rm -f drama-server/plugins/original-*.jar     # ← 别漏：shading 前的原始 jar 没有 plugin.properties，PF4J 会报描述符缺失
+# 插件 jar **由构建自动拷到 drama-server/plugins/**：
+# 7 个插件 pom 各带一个 maven-resources-plugin:copy-resources（phase=package，
+# outputDirectory 指到 drama-server/plugins，<overwrite>true</overwrite> 必须显式写——
+# 默认 false 正是"改了插件代码完全没生效"那个坑）。
+# 它只拷 ${finalName}.jar，所以 shading 产生的 original-*.jar 不会混进去。
+# ⇒ 改插件代码后**必须重新 package**，否则宿主加载的仍是旧包。
 
 cd drama-server && java -jar target/drama-server-1.0.0.jar --server.port=8080
 ```
