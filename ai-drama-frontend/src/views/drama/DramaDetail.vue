@@ -146,8 +146,9 @@
                     <div class="media-cell">
                       <el-tag v-if="row.imageUri" size="small" type="primary" effect="plain">首帧</el-tag>
                       <el-tag v-if="row.videoUri" size="small" type="success" effect="plain">视频</el-tag>
-                      <el-tag v-if="row.audioUri" size="small" type="warning" effect="plain">配音</el-tag>
-                      <span v-if="!row.imageUri && !row.videoUri && !row.audioUri" class="muted">—</span>
+                      <el-tag v-if="row.voiceUri" size="small" type="warning" effect="plain">配音</el-tag>
+                      <el-tag v-if="row.bgmUri" size="small" type="info" effect="plain">配乐</el-tag>
+                      <span v-if="!row.imageUri && !row.videoUri && !row.voiceUri" class="muted">—</span>
                     </div>
                   </template>
                 </el-table-column>
@@ -237,6 +238,18 @@
           </el-col>
         </el-row>
       </el-tab-pane>
+      <!-- ★ 人工干预：任意工序换成自己的文本或素材 -->
+      <el-tab-pane name="override">
+        <template #label>
+          <span class="tab-with-badge">
+            人工干预
+            <el-tag v-if="overrideCount" size="small" type="success" effect="dark" round>
+              {{ overrideCount }}
+            </el-tag>
+          </span>
+        </template>
+        <StageOverridePanel :project-id="id" @applied="onApplied" @changed="refreshOverrideCount" />
+      </el-tab-pane>
     </el-tabs>
   </div>
 </template>
@@ -249,6 +262,7 @@ import { Refresh, Back, VideoPlay, ArrowDown } from '@element-plus/icons-vue'
 import { dramaApi, exportApi } from '@/api/drama'
 import { getToken } from '@/utils/http'
 import PageHeader from '@/components/PageHeader.vue'
+import StageOverridePanel from '@/components/StageOverridePanel.vue'
 import {
   STAGES,
   STAGE_LABELS,
@@ -271,6 +285,8 @@ const queue = ref(null)
 const tab = ref('episodes')
 const assetFilter = ref('')
 const openEpisodes = ref([])
+/** 生效中的人工产物条数（tab 上的角标）。 */
+const overrideCount = ref(0)
 let timer = null
 
 const subtitleText = computed(() => {
@@ -319,12 +335,13 @@ function pretty(v) {
 async function reload() {
   loading.value = true
   try {
-    const [p, eps, as, lg, q] = await Promise.all([
+    const [p, eps, as, lg, q, ov] = await Promise.all([
       dramaApi.detail(id),
       dramaApi.episodes(id).catch(() => []),
       dramaApi.assets(id).catch(() => []),
       dramaApi.logs(id).catch(() => []),
       dramaApi.queue(id).catch(() => null),
+      dramaApi.overrides(id).catch(() => ({ items: [] })),
     ])
     project.value = p
     episodes.value = (eps || []).map((e) => ({ ...e, _scenes: null, _loading: false }))
@@ -332,6 +349,7 @@ async function reload() {
     assets.value = Array.isArray(as) ? as : as?.items || []
     logs.value = Array.isArray(lg) ? lg : lg?.items || []
     queue.value = q
+    overrideCount.value = (Array.isArray(ov) ? ov : ov?.items || []).length
     // 自动展开第一集
     if (episodes.value.length && !openEpisodes.value.length) {
       openEpisodes.value = [episodes.value[0].id]
@@ -367,6 +385,18 @@ async function onRetry(fromStage) {
   ElMessage.success(`已从「${STAGE_LABELS[fromStage]}」重试`)
   startPolling()
   reload()
+}
+
+/** 应用人工产物后：项目会被重新推入生产，需要接着轮询。 */
+async function onApplied() {
+  startPolling()
+  await reload()
+}
+
+/** 只刷新页签角标——保存/撤销覆盖是子组件内部的轻操作，不该触发整页重载（会丢展开状态）。 */
+async function refreshOverrideCount() {
+  const ov = await dramaApi.overrides(id).catch(() => ({ items: [] }))
+  overrideCount.value = (Array.isArray(ov) ? ov : ov?.items || []).length
 }
 
 /** 带 token 下载（导出接口需要鉴权，直接 <a> 会 401）。 */
@@ -441,6 +471,11 @@ onBeforeUnmount(stopPolling)
 }
 .ep-title {
   font-weight: 600;
+}
+.tab-with-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 .media-cell {
   display: flex;
