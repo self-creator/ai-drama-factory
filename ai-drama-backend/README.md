@@ -45,7 +45,7 @@ Java 21 + Spring Boot 3.3 + **PF4J 插件容器 + Cordis 响应式内核** + 事
 
 | 平台 | providerId | 计价口径 | 可直连 |
 |---|---|---|---|
-| 硅基流动 | `silflow` | 元/百万 token、元/张、元/**个**（视频）、元/千字符（TTS） | ✅ HTTP 直连 |
+| 硅基流动 | `silflow` | 元/百万 token、元/张、元/**段**（视频，实测 `Wan2.2-I2V-A14B` = 2 元/段）、元/千字符（TTS） | ✅ HTTP 直连 |
 | 火山方舟 | `volc-ark` | 元/百万 token（按输入长度分档）、元/张、视频按分辨率+时长折算 | ✅ HTTP 直连（TTS 需另配 key，故未实现） |
 | WorkBuddy | `workbuddy` | **积分倍率**（x0.00 ~ x1.62），官方不公开倍率换多少钱 | ⚠️ 无第三方端点 ⇒ 走本项目自己的 **Agent 交接通道** |
 
@@ -53,7 +53,9 @@ Java 21 + Spring Boot 3.3 + **PF4J 插件容器 + Cordis 响应式内核** + 事
 它的模型调用走客户端 SDK + 同源校验、官方也禁止自建 BFF 转调，所以 `agent-bridge` 插件
 把"要模型做的事"落成 `inbox/<callId>.req.json`，阻塞等 `outbox/<callId>.res.json` 由智能体产出回写。
 能拿到 6 个能力（剧本/合规/角色/分镜/首帧图/质检）+ 文本优化，共 **7 项路由**；
-WorkBuddy 目录里**没有任何视频/TTS/音乐模型**，那 5 道工序如实留在 mock。
+WorkBuddy 目录里**没有任何视频 / TTS / 音乐模型** —— 那 5 道工序的补法是**交给硅基流动**：
+其中 3 道（图生视频 / 配音 / 成片合成）已实测跑通，2 道（BGM / 字幕）仍必然留 mock，
+详见下文「[硅基流动到底能补哪些工序](#硅基流动到底能补哪些工序实测结论)」。
 盘点与最简测试方案见 [`docs/WorkBuddy交接通道.md`](docs/WorkBuddy交接通道.md)。
 
 > 因此 `directCallable` 的含义是「**这个 provider 真的能被调到**」，不是「有没有 URL」——
@@ -228,6 +230,69 @@ bash docs/verify-compose-fix.sh      # 零成本：retry fromStage=COMPOSE，ffm
 bash docs/verify-real-assets.sh      # ~2 积分：retry fromStage=TTS，验真实字幕时间轴/BGM/配音时长
 bash docs/verify-regression-sweep.sh # 零成本：以 provider=mock 串跑 7 个回归套件
 ```
+
+### 硅基流动到底能补哪些工序（实测结论）
+
+WorkBuddy 交接通道本身**没有视频 / TTS / 音乐模型**，接上硅基流动后真实档的覆盖矩阵如下（2026-09-26 实测）：
+
+| 工序 | 能力 SPI | 硅基流动模型 | 结论 |
+|---|---|---|---|
+| 文生图（首帧） | `ImageGenerator` | `Kwai-Kolors/Kolors`（限免 **0 元/张**） | ✅ 真 PNG |
+| 图生视频 | `VideoGenerator` | `Wan-AI/Wan2.2-I2V-A14B`（**2 元/段**，按段计） | ✅ 真 mp4 |
+| 配音合成 | `TtsEngine` | `FunAudioLLM/CosyVoice2-0.5B`（≈0.0015 元/次） | ✅ 真 mp3 |
+| 成片合成 | `VideoComposer` | 本地 ffmpeg（0 元） | ✅ 真成片（含音轨） |
+| 剧本 / 合规 / 角色 / 分镜 / 文本优化 | 文本四件套 + `TextOptimizer` | `Qwen/Qwen2.5-72B-Instruct`（≈0.01 元/次） | ✅ |
+| **BGM 配乐** | `BgmProvider` | **硅基流动没有音乐模型** | ❌ 必然留 mock |
+| **字幕生成** | `SubtitleGenerator` | 可本地生成，但插件未实现 | ❌ 留 mock |
+| **质量门禁** | `QualityInspector` | real-model 插件未登记该能力（它只登记 9 项） | ❌ 回落 mock |
+
+> 「接口全绿」≠「没有 mock」。真实档下这三项仍由 `mock-media` 提供，门禁脚本会**断言它们必须是 mock**，
+> 不许被伪装成 silflow 产出；`/api/models/coverage` 与启动日志的覆盖度告警都会如实报出来。
+
+### 一键脚本（带成本闸门）
+
+```bash
+bash docs/start-silflow.sh                  # 起服务，默认 MAX_SHOTS=1（最多 1 段视频 ≈2 元）
+MAX_SHOTS=0 bash docs/start-silflow.sh      # 0 = 不限制（按分镜镜头数计费，很贵）
+bash docs/verify-silflow-real.sh            # 端到端门禁（会真跑一轮）
+REUSE_PROJECT=<id> FROM_STAGE=COMPOSE bash docs/verify-silflow-real.sh   # ★ 零成本复检
+```
+
+图生视频**按段计费**，而分镜有几个镜头由 LLM 决定，所以必须设闸门；被截断时摘要会写明
+「仅前 N 个镜头，共 M 个：受 `drama.model.silflow.max-shots` 限制」——**少做不会被伪装成做完**。
+Key 从 `.silflow-key` 读入、经环境变量 `SILFLOW_API_KEY` 传给后端，**不进命令行**（不进进程列表）。
+
+### 真实档接出来才暴露的 5 个必现缺陷
+
+mock 档跑得再顺也照不出这些，因为它们只在「上游真有产物」时才触发：
+
+| # | 缺陷 | 表现 | 根因 |
+|---|---|---|---|
+| 1 | 图片输入是假的 | `POST /video/submit` → `500 {"code":60011}` | 取图函数返回硬编码 `"upstream-image"` |
+| 2 | 轮询方法写错 | 永远「未完成」直到超时 | 用 `GET /video/status?requestId=` ⇒ **路径级 404**（9 字节 `Not Found`）；实际是 `POST` + body `{"requestId":…}` |
+| 3 | 不读运镜提示词 | 视频运动与分镜无关 | `motionPromptOf()` 返回常量 |
+| 4 | `collectUris` 不递归 | COMPOSE 报「上游 VIDEO 阶段产出为空」而视频就在磁盘上 | payload 是嵌套 `{"count":1,"assets":[{"uri":…}]}`，只认顶层 `uri` ⇒ 加**递归 + 扫盘兜底** |
+| 5 | **`apad` 无限流 + 无 `-t` 封顶** | COMPOSE 跑 10 分钟后 `exit=-1073741819` 崩溃，留下 133MB 垃圾 | 见下 |
+
+第 5 条伪装得最像"卡死"，值得单独说。命令是：
+
+```text
+-filter_complex "[0:v]copy[v];[1:a]apad[a0];[a0]amix=inputs=1:duration=longest:dropout_transition=0[a]"
+```
+
+`apad`（不带参数）把音频**补成无限长**，`amix duration=longest` 于是也变成无限 —— ffmpeg 会一直编码下去：
+实测 `frame=` 永远停在 81（视频早就编完了），`time=` 却一路涨到 **397 小时**，文件涨到 133MB 后
+`Cannot allocate memory` 崩溃。**试图用 `-shortest` 收口无效**（实测照样跑到 117 分钟）——
+ffmpeg 的 `-shortest` 在 `filter_complex` 多输出场景下，不会因为视频流先结束而终止无限滤镜链。
+
+**正解是输出端硬封顶**：`apad`（保证音频不成为最短流把画面切短）+ `-t <视频总时长>`（保证收敛），
+两者**必须成对出现**。修完实测 **0.7 秒**出片（此前 10 分钟崩溃）。
+
+> 本机 ffmpeg 版本较老，`apad=whole_dur=` 这种更优雅的写法会报 `Option 'whole_dur' not found`，只能走 `-t`；
+> 又因为没有 ffprobe，视频时长靠解析 `ffmpeg -i` 打在 stderr 上的 `Duration: HH:MM:SS.ss` 得到。
+
+`drama-plugin-api` 的 `VideoComposer` 接口注释里原本写着「用 `apad` 补**无限长**音频」**同时**说
+「`-shortest` 慎用」——这两条放一起就是上面那个死循环的配方，本次已一并修正。
 
 ## 人工干预：把任意一道工序的接口交给人
 

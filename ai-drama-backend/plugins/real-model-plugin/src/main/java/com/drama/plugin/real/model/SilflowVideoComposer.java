@@ -17,6 +17,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 成片合成（真实）：ffmpeg 混流。
@@ -27,9 +30,14 @@ import java.util.List;
  * <ol>
  *   <li><b>每条音轨都要 {@code -i} 并混入</b>（§1.1）。原实现只取 {@code audios.get(0)}，
  *       成片里只剩第一句配音。这里遍历全部音轨，逐条 {@code -i}。</li>
- *   <li><b>不用 {@code -shortest}</b>（§1.1）。它会把 10 秒视频砍成 1.85 秒
- *       （1.85s 的配音成了最短流）。这里用 {@code apad} 把音频补到无限长，
- *       再用 {@code -t}（或最长的视频流）决定总长，绝不按最短流截断。</li>
+ *   <li><b>不用 {@code -shortest}，改用 {@code -t} 封顶</b>（§1.1）。{@code -shortest}
+ *       会按最短流截断（10s 视频被 1.85s 配音砍成 1.85s）；而且在
+ *       {@code filter_complex} + 无限 {@code apad} 的组合下它**根本不生效**。
+ *       所以这里用 {@code apad} 把音频补到无限长（确保音频永远不是最短流），
+ *       再用输出端的 {@code -t <视频总时长>} 硬封顶。
+ *       ★ 这两件事**必须成对出现**：只 {@code apad} 不 {@code -t}，滤镜图就永无终止，
+ *       ffmpeg 会一直编码到 397 小时、文件涨到 133MB 后 OOM 崩溃
+ *       （实测 {@code exit=-1073741819}）。详见 {@link #buildCommand}。</li>
  *   <li><b>BGM 路径必须 {@code -i}</b>（§1.2）。漏了它，ffmpeg 会把路径当成**输出文件**，
  *       于是"混音"变成"覆盖输出"，成片静默变成无声。</li>
  *   <li><b>混音失败必须判定阶段失败</b>（§1.2）。不允许静默降级成"纯视频拼接"——
@@ -41,6 +49,10 @@ import java.util.List;
  */
 @Extension
 public class SilflowVideoComposer implements VideoComposer {
+
+    /** 从 {@code ffmpeg -i} 的 stderr 里抠出 {@code Duration: HH:MM:SS.ss}。 */
+    private static final Pattern DURATION =
+            Pattern.compile("Duration:\\s*(\\d+):(\\d+):(\\d+(?:\\.\\d+)?)");
 
     @Override
     public String providerId() {
@@ -57,9 +69,9 @@ public class SilflowVideoComposer implements VideoComposer {
         ctx.progress().report(StageKey.COMPOSE, "正在用 ffmpeg 合成成片");
 
         String ffmpeg = ctx.config("drama.model.ffmpeg-path", "FFMPEG_PATH", "ffmpeg");
-        List<Path> videos = localPaths(request, "VIDEO");
-        List<Path> voices = localPaths(request, "AUDIO_VOICE");
-        List<Path> bgms = localPaths(request, "AUDIO_BGM");
+        List<Path> videos = mediaOf(request, ctx, "VIDEO", "VIDEO");
+        List<Path> voices = mediaOf(request, ctx, "AUDIO_VOICE", "AUDIO_VOICE");
+        List<Path> bgms = mediaOf(request, ctx, "AUDIO_BGM", "AUDIO_BGM");
 
         if (videos.isEmpty()) {
             throw new IllegalStateException("合成缺少视频片段（上游 VIDEO 阶段产出为空）");
@@ -73,7 +85,13 @@ public class SilflowVideoComposer implements VideoComposer {
             throw new IllegalStateException("创建合成输出目录失败: " + e.getMessage(), e);
         }
 
-        List<String> cmd = buildCommand(videos, voices, bgms, out);
+        // ★ 先探测视频总时长，再交给 buildCommand 给输出**封顶**。
+        //   音频侧用了 apad（补成无限长静音）来防止音频成为"最短流"把画面切短，
+        //   代价是滤镜图从此不再有限 —— 没有 -t 封顶就会一路编码到 400 小时并 OOM
+        //   （实测 exit=-1073741819，产出 133MB 垃圾文件）。详见 buildCommand 注释。
+        double videoSec = probeTotalSec(ffmpeg, videos);
+
+        List<String> cmd = buildCommand(videos, voices, bgms, out, videoSec);
         runFfmpeg(ffmpeg, cmd, out);
 
         long size;
@@ -112,12 +130,36 @@ public class SilflowVideoComposer implements VideoComposer {
      *     -filter_complex "[0:v][1:v]...concat=n=N:v=1:a=0[v]; [v-1:a][v-2:a]...amix=inputs=M:duration=longest[a]"
      *     -map "[v]" -map "[a]"
      *     -c:v libx264 -c:a aac
+     *     -t &lt;视频总时长&gt;                (★ 必须有！见下)
      *     out.mp4
      *   —— 注意：全命令**没有 -shortest**
      * </pre>
+     *
+     * <p><b>为什么必须加 {@code -t}（踩过的坑，别再删）</b>：音频侧给每条音轨套了
+     * {@code apad}，它的作用是"把音频补成无限长"，这样音频永远不会成为最短流把画面
+     * 切短。但 {@code apad} 一旦不加参数就是**真的无限**，于是 {@code -filter_complex}
+     * 的输出（{@code amix duration=longest}）也变成无限 —— ffmpeg 会一直编码下去：
+     * 实测 {@code frame=} 永远停在 81，而 {@code time=} 一路涨到 397 小时，文件涨到
+     * 133MB 后以 {@code Cannot allocate memory} / {@code exit=-1073741819} 崩溃。
+     *
+     * <p>当时试过用 {@code -shortest} 收口，**无效** —— ffmpeg 的 {@code -shortest}
+     * 在 {@code filter_complex} 多输出场景下不会因为"视频流先结束"而终止无限滤镜链
+     * （实测照样跑到 117 分钟）。所以这里改用**输出端硬封顶**：{@code -t <视频总时长>}。
+     * 语义正好是我们要的：
+     * <ul>
+     *   <li>配音比画面短 → {@code apad} 补静音补到画面长度，画面一帧不少；</li>
+     *   <li>配音比画面长 → {@code -t} 把它裁到画面长度（画面主导，成片时长可控）。</li>
+     * </ul>
+     * 两条路都收敛到"成片时长 = 视频总时长"，且不会 OOM。
+     *
+     * <p>注意 {@code apad=whole_dur=} 这条更优雅的写法在本机 ffmpeg 上**不可用**
+     * （报 {@code Option 'whole_dur' not found}，版本较老），所以只能走 {@code -t}。
+     *
+     * @param videoSec 视频总时长（秒）；{@code <=0} 表示没有音频需要封顶，
+     *                 此时不添加 {@code -t}
      */
     private List<String> buildCommand(List<Path> videos, List<Path> voices,
-                                      List<Path> bgms, Path out) {
+                                      List<Path> bgms, Path out, double videoSec) {
         List<String> cmd = new ArrayList<>();
         cmd.add("-y");
 
@@ -197,7 +239,17 @@ public class SilflowVideoComposer implements VideoComposer {
             cmd.add("192k");
         }
 
-        // ★ 刻意不添加 -shortest：它会把成片按最短流截断（复盘 §1.1 的事故）
+        // ★ 刻意不添加 -shortest：它会把成片按最短流截断（复盘 §1.1 的事故）；
+        //   而且在 filter_complex + apad 无限流下它**根本不生效**（实测跑 117 分钟仍不收口）。
+        //   收口交给下面的 -t。
+
+        // ★ 输出端硬封顶：成片时长 = 视频总时长。
+        //   没有它，上面 apad 制造的无限音频流会让 ffmpeg 一路编码到 397 小时、
+        //   文件涨到 133MB 后 OOM 崩溃（exit=-1073741819）。
+        if (totalAudio > 0 && videoSec > 0) {
+            cmd.add("-t");
+            cmd.add(String.format(Locale.ROOT, "%.3f", videoSec));
+        }
 
         cmd.add(out.toAbsolutePath().toString());
         return cmd;
@@ -269,7 +321,140 @@ public class SilflowVideoComposer implements VideoComposer {
         }
     }
 
+    /**
+     * 探测视频总时长（秒）。多个镜头视频时求和。
+     *
+     * <p>本机没有 ffprobe（{@code .tools/ffmpeg/} 下只有 ffmpeg 一个可执行文件），
+     * 所以直接解析 {@code ffmpeg -i <file>} 打在 stderr 上的
+     * {@code Duration: HH:MM:SS.ss}。不带输出文件时 ffmpeg 必定以非 0 退出，
+     * 但 Duration 在那之前就打印了 —— 所以这里**不看退出码**，只看能否解析到时长。
+     *
+     * @return 总时长（秒）
+     * @throws IllegalStateException 任一视频探测不到时长。
+     *         这里选择显式失败而不是"不加 -t 硬跑"：没有封顶的合成会 OOM 崩溃，
+     *         而猜一个错误的 -t 会产出一段被截断的成片 —— 产物存在但是错的，
+     *         比直接失败更糟。
+     */
+    private double probeTotalSec(String ffmpeg, List<Path> videos) {
+        double total = 0;
+        for (Path v : videos) {
+            double d = probeDurationSec(ffmpeg, v);
+            if (d <= 0) {
+                throw new IllegalStateException("无法探测视频时长（" + v + "），"
+                        + "拒绝执行无法收敛的合成。请确认 -Ddrama.model.ffmpeg-path "
+                        + "指向的 ffmpeg 能正常读取该文件");
+            }
+            total += d;
+        }
+        return total;
+    }
+
+    /** 解析单个媒体文件的 Duration（秒）；失败返回 -1。 */
+    private double probeDurationSec(String ffmpeg, Path media) {
+        ProcessBuilder pb = new ProcessBuilder(ffmpeg, "-nostdin", "-hide_banner",
+                "-i", media.toAbsolutePath().toString());
+        // 合并 stderr：Duration 信息是打在 stderr 上的
+        pb.redirectErrorStream(true);
+        try {
+            Process p = pb.start();
+            StringBuilder sb = new StringBuilder();
+            // ★ 先读完管道再 waitFor：不读会阻塞子进程（同样的管道死锁坑，见 runFfmpeg）
+            try (BufferedReader r = new BufferedReader(
+                    new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = r.readLine()) != null) {
+                    sb.append(line).append('\n');
+                    if (DURATION.matcher(sb).find()) {
+                        break; // Duration 在媒体信息最前面几行，拿到就够
+                    }
+                }
+            }
+            p.waitFor();
+            Matcher m = DURATION.matcher(sb);
+            if (m.find()) {
+                return Integer.parseInt(m.group(1)) * 3600
+                        + Integer.parseInt(m.group(2)) * 60
+                        + Double.parseDouble(m.group(3));
+            }
+        } catch (IOException e) {
+            throw new IllegalStateException("调用 ffmpeg 探测时长失败（" + media + "）："
+                    + e.getMessage(), e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("探测视频时长被中断", e);
+        }
+        return -1;
+    }
+
     /** 从上游产物里取本地文件路径（跳过非 file: 的 URI）。 */
+    /**
+     * 取某个阶段要混进成片的媒体文件。
+     *
+     * <p>★ 两条路，先精确后兜底：
+     *
+     * <ol>
+     *   <li><b>按上游 payload 里的 {@code uri}</b>（首选）。</li>
+     *   <li><b>按本项目目录扫盘</b>。这条路是必需的，不是"以防万一"：
+     *       宿主在 retry 时只恢复 SCRIPT / CHARACTER / STORYBOARD 三个阶段
+     *       （见 {@code PipelineOrchestrator.loadCompletedOutcomes}），
+     *       {@code VIDEO}/{@code TTS} 的 payloadJson **会丢** ——
+     *       而 README 一直宣称"COMPOSE/TTS 是低成本验收手段"，
+     *       真实档若只认 payload，这句话就是假的（实测报"合成缺少视频片段"）。</li>
+     * </ol>
+     *
+     * <p>顺带说明 mock 档为什么一直没事：{@code MockVideoComposer} 是**自己拼路径**的
+     * （{@code mock/proj-<id>/film-ep<N>.mp4}），压根不读上游 payload。
+     */
+    private List<Path> mediaOf(StageRequest request, PluginContext ctx, String stage, String assetType) {
+        List<Path> fromPayload = localPaths(request, stage);
+        if (!fromPayload.isEmpty()) {
+            return fromPayload;
+        }
+        return scanProjectMedia(ctx, request.projectId(), assetType);
+    }
+
+    /** 扫 {@code mediaDir} 里属于本项目、符合该资产命名约定的文件。 */
+    private List<Path> scanProjectMedia(PluginContext ctx, String projectId, String assetType) {
+        Path root = ctx.mediaDir();
+        if (root == null || !Files.isDirectory(root)) {
+            return List.of();
+        }
+        List<Path> out = new ArrayList<>();
+        try (java.util.stream.Stream<Path> walk = Files.walk(root, 4)) {
+            walk.filter(Files::isRegularFile)
+                    // 用路径含 projectId 来界定"本项目"，避免把别的项目产物混进来
+                    .filter(p -> p.toString().replace('\\', '/').contains(projectId))
+                    .filter(p -> matchesAsset(p, assetType))
+                    .sorted()
+                    .forEach(out::add);
+        } catch (IOException e) {
+            throw new IllegalStateException("扫描媒体目录失败（" + root + "）: " + e.getMessage(), e);
+        }
+        return out;
+    }
+
+    /**
+     * 命名约定匹配。
+     *
+     * <p>★ AUDIO_VOICE 那行看着别扭，但它是必须的：mock 的**BGM 占位文件**名字叫
+     * {@code voice-bgm-placeholder.mp3} —— 前缀也是 {@code voice-}。
+     * 只按前缀分桶会把 BGM 当成配音混进去，于是成片里会多出一条占位音轨。
+     * 所以用"不含 bgm"把它摘出去。
+     *
+     * <p>{@code film-*} 必须排除：那是成片自己，混进去会变成"拿成片当素材"。
+     */
+    private boolean matchesAsset(Path p, String assetType) {
+        String name = p.getFileName().toString().toLowerCase();
+        return switch (assetType) {
+            case "VIDEO" -> name.startsWith("video-") && name.endsWith(".mp4");
+            case "AUDIO_VOICE" -> name.startsWith("voice-") && name.endsWith(".mp3")
+                    && !name.contains("bgm");
+            case "AUDIO_BGM" -> name.contains("bgm")
+                    && (name.endsWith(".mp3") || name.endsWith(".m4a") || name.endsWith(".wav"));
+            default -> false;
+        };
+    }
+
     private List<Path> localPaths(StageRequest request, String stage) {
         List<Path> out = new ArrayList<>();
         String json = request.upstreamJson(stage);
@@ -304,6 +489,13 @@ public class SilflowVideoComposer implements VideoComposer {
                         // 非法 URI 直接跳过：它本来就不是本地文件
                     }
                 }
+            }
+            // ★ 必须继续往下递归。
+            // 实测的 payload 形态是 {"count":1,"assets":[{"uri":"file:///…"}]} ——
+            // 只认顶层 uri 的话整个嵌套结构都取不到，于是真实档的 COMPOSE 必然报
+            // "合成缺少视频片段（上游 VIDEO 阶段产出为空）"，而视频其实好好地躺在磁盘上。
+            for (Object v : m.values()) {
+                collectUris(v, out);
             }
         }
     }

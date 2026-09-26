@@ -19,10 +19,20 @@ import java.util.Map;
  * 文生图（真实）：调用 silflow 图像生成接口。
  *
  * <p>★ 产物**必须下载到本地**（{@code mediaDir}）而不是只存一个外链 URL：
- * 一是接口返回的图片 URL 有有效期，存外链等于埋了一个"过几天图就没了"的雷；
- * 二是后续图生视频、合成都要读本地文件。所以这里拿到 URL 后立刻下载，并按真实字节数落库。
+ * 一是接口返回的图片 URL 有有效期（实测 {@code X-Amz-Expires=3600}，1 小时），
+ * 存外链等于埋了一个"过几天图就没了"的雷；二是后续合成要读本地文件。
  *
- * <p>这也是"真产物看体积"能成立的原因——真图几百 KB，占位图几十字节。
+ * <p>★ 但**公网 URL 必须同时透传给下游**：图生视频的 {@code image} 参数要的是
+ * "能被服务端取到的图片"。实测把自己的 s3 URL 原样回传即可用（同一轮流水线内
+ * IMAGE→VIDEO 间隔是秒级，1 小时有效期绰绰有余）。所以 payload 里三个字段各司其职：
+ * <ul>
+ *   <li>{@code assets[].uri} —— 本地 {@code file:} 路径，供合成/下载</li>
+ *   <li>{@code assets[].imageUrl} —— 公网 URL，**专供下游 VIDEO 的 image 参数**</li>
+ *   <li>{@code assets[].shotNo}/{@code episodeNo}/{@code sceneNo} —— 让 VIDEO 能按镜头对上号</li>
+ * </ul>
+ *
+ * <p>★ 提示词来自**上游分镜**的 {@code shots[].imagePrompt}（{@code StoryboardDto.Shot}
+ * 的注释就是这么规定的）。这一版之前它是个常量 —— 每个镜头都长得一样，而接口全绿。
  */
 @Extension
 public class SilflowImageGenerator implements ImageGenerator {
@@ -42,46 +52,70 @@ public class SilflowImageGenerator implements ImageGenerator {
 
     @Override
     public StageResult image(StageRequest request, PluginContext ctx) {
-        ctx.progress().report(StageKey.IMAGE, "silflow 正在生成首帧图");
-
         SilflowClient client = new SilflowClient(ctx);
         String model = ctx.config("drama.model.silflow.image", "SILFLOW_IMAGE_MODEL", DEFAULT_MODEL);
-        String body = Json.write(Map.of(
-                "model", model,
-                "prompt", promptOf(request),
-                "image_size", "1024x1024",
-                "batch_size", 1));
 
-        String resp = client.postJson("/images/generations", body, Duration.ofMinutes(3));
-        String url = firstImageUrl(resp);
-        if (url == null) {
-            throw new IllegalStateException("silflow 文生图未返回图片 URL；响应片段：" + snippet(resp));
+        StoryboardView.ShotPlan plan = StoryboardView.plan(request, ctx);
+        List<MediaAssetDto> assets = new ArrayList<>();
+        List<Map<String, Object>> refs = new ArrayList<>();
+
+        for (StoryboardView.ShotRef shot : plan.used()) {
+            ctx.progress().report(StageKey.IMAGE, "silflow 正在生成首帧图 " + shot.label());
+
+            String prompt = promptOf(shot);
+            String body = Json.write(Maps.of(
+                    "model", model,
+                    "prompt", prompt,
+                    "image_size", "1024x1024",
+                    "batch_size", 1));
+
+            String resp = client.postJson("/images/generations", body, Duration.ofMinutes(3));
+            String url = firstImageUrl(resp);
+            if (url == null) {
+                throw new IllegalStateException("silflow 文生图未返回图片 URL；响应片段：" + snippet(resp));
+            }
+
+            String name = "silflow/proj-" + request.projectId()
+                    + "/firstframe-e" + shot.episodeNo() + "s" + shot.sceneNo()
+                    + "-shot" + shot.shotNo() + "-" + System.currentTimeMillis() + ".png";
+            Path target = ctx.mediaDir().resolve(name);
+            long size = client.download(url, target);
+            if (size <= 0) {
+                throw new IllegalStateException("silflow 文生图产物为空文件（size=0）");
+            }
+
+            assets.add(new MediaAssetDto("IMAGE", target.toUri().toString(), "image/png", size, null,
+                    Json.write(Maps.of(
+                            "model", model,
+                            "episodeNo", shot.episodeNo(),
+                            "sceneNo", shot.sceneNo(),
+                            "shotNo", shot.shotNo(),
+                            "sourceUrl", url))));
+            refs.add(Maps.of(
+                    "episodeNo", shot.episodeNo(),
+                    "sceneNo", shot.sceneNo(),
+                    "shotNo", shot.shotNo(),
+                    "uri", target.toUri().toString(),
+                    "imageUrl", url));
         }
 
-        String name = "silflow/proj-" + request.projectId() + "/firstframe-"
-                + System.currentTimeMillis() + ".png";
-        Path target = ctx.mediaDir().resolve(name);
-        long size = client.download(url, target);
-        if (size <= 0) {
-            throw new IllegalStateException("silflow 文生图产物为空文件（size=0）");
-        }
+        long total = assets.stream().mapToLong(MediaAssetDto::sizeBytes).sum();
+        String summary = "首帧图 " + assets.size() + " 张（" + kb(total) + "，silflow:" + model
+                + plan.note() + "）";
 
-        MediaAssetDto asset = new MediaAssetDto("IMAGE", target.toUri().toString(),
-                "image/png", size, null,
-                "{\"model\":\"" + model + "\",\"sourceUrl\":\"" + url + "\"}");
-
-        return new StageResult("silflow",
-                "首帧图 1 张（" + kb(size) + "，silflow:" + model + "）",
-                "{\"count\":1}", List.of(asset), false);
+        return new StageResult("silflow", summary,
+                Json.write(Maps.of("count", assets.size(), "assets", refs)),
+                assets, false);
     }
 
-    private String promptOf(StageRequest request) {
-        String up = request.upstreamJson("STORYBOARD");
-        if (up != null && !up.isBlank()) {
-            // 分镜里的 imagePrompt 是首选提示词来源
-            return "竖屏短剧首帧，电影感构图，" + request.stage();
+    private String promptOf(StoryboardView.ShotRef shot) {
+        String p = shot.imagePrompt();
+        if (p == null || p.isBlank()) {
+            // 分镜没给这一镜的首帧提示词：不编，直接失败（编一个等于伪造上游内容）
+            throw new IllegalStateException(shot.label() + " 缺少 imagePrompt——"
+                    + "首帧提示词只能来自分镜，不能凭空编");
         }
-        return "竖屏短剧首帧，电影感构图，中景，柔和顶光";
+        return p;
     }
 
     @SuppressWarnings("unchecked")

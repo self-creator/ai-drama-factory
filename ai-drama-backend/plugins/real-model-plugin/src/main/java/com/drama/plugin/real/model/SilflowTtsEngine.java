@@ -30,6 +30,16 @@ import java.util.Map;
  *
  * <p>宿主 {@code TtsStageHandler} 会用 {@code MediaProbe} 补上实测时长，
  * 所以这里诚实地不填，而不是填一个会误导下游的猜测值。
+ *
+ * <p>★ 台词来自**上游分镜**的 {@code shots[].lines[]}（{@code StoryboardDto.Shot}
+ * 的注释规定 TTS 按此切分）。这一版之前它是常量"这是短剧配音示例台词。"——
+ * 台词错了，配音、字幕时间轴、成片就全错了，而接口一直 200。
+ *
+ * <p>★ 刻意**只合成 1 段**（把本次镜头的全部台词合并），而不是每镜头一段：
+ * 现有 {@code SilflowVideoComposer} 用 {@code amix} 混音，而 {@code amix} 是
+ * **叠加**不是串联 —— 每镜头一段会让多段配音**同时开播**、互相盖住。
+ * 段数这个约定与 mock 的 {@code MockTtsEngine}（同样 1 段）保持一致，
+ * 想改成一镜一段必须连合成器的音频拼接一起改（见该类 §1.1 的说明）。
  */
 @Extension
 public class SilflowTtsEngine implements TtsEngine {
@@ -49,24 +59,28 @@ public class SilflowTtsEngine implements TtsEngine {
 
     @Override
     public StageResult synthesize(StageRequest request, PluginContext ctx) {
-        ctx.progress().report(StageKey.TTS, "silflow 正在合成配音");
-
         SilflowClient client = new SilflowClient(ctx);
         String model = ctx.config("drama.model.silflow.tts", "SILFLOW_TTS_MODEL", DEFAULT_MODEL);
         String voice = ctx.config("drama.model.silflow.voice", "SILFLOW_TTS_VOICE", DEFAULT_VOICE);
-        String text = textOf(request);
+
+        StoryboardView.ShotPlan plan = StoryboardView.plan(request, ctx);
+        List<String> lines = StoryboardView.lines(request.upstreamJson(StageKey.STORYBOARD.name()));
+        String text = join(lines);
         if (text == null || text.isBlank()) {
-            throw new IllegalStateException("配音缺少文本（上游剧本/分镜未提供台词）");
+            throw new IllegalStateException("配音缺少文本——上游分镜的 shots[].lines[] 是空的。"
+                    + "台词只能从分镜来，不能编一句占位台词（那会让字幕时间轴与画面整体错位）");
         }
 
-        String body = Json.write(Map.of(
+        ctx.progress().report(StageKey.TTS, "silflow 正在合成配音（" + lines.size() + " 句）");
+
+        String body = Json.write(Maps.of(
                 "model", model,
                 "input", text,
                 "voice", voice,
                 "response_format", "mp3"));
 
         // 语音接口直接返回音频字节流，不能用 postJson
-        byte[] audio = postForBytes(client, ctx, "/audio/speech", body);
+        byte[] audio = postForBytes(ctx, "/audio/speech", body);
         if (audio.length == 0) {
             throw new IllegalStateException("silflow 配音返回空音频（size=0）");
         }
@@ -85,15 +99,40 @@ public class SilflowTtsEngine implements TtsEngine {
                 "audio/mpeg", audio.length,
                 // 刻意留 null：真实时长由宿主 ffmpeg 实测，避免"猜测值"污染字幕时间轴
                 null,
-                "{\"model\":\"" + model + "\",\"voice\":\"" + voice
-                        + "\",\"durationMs\":null,\"note\":\"时长待宿主 ffmpeg 实测\"}");
+                Json.write(Maps.of(
+                        "model", model,
+                        "voice", voice,
+                        "chars", text.length(),
+                        "lines", lines.size(),
+                        "coveredShots", plan.used().size(),
+                        "durationMs", null,
+                        "note", "时长待宿主 ffmpeg 实测")));
 
-        return new StageResult("silflow",
-                "配音 1 段（" + kb(audio.length) + "，silflow:" + model + "；时长待实测）",
-                "{\"count\":1,\"chars\":" + text.length() + "}", List.of(asset), false);
+        String summary = "配音 1 段（" + kb(audio.length) + "，" + lines.size() + " 句台词，silflow:"
+                + model + "；时长待实测" + plan.note() + "）";
+
+        return new StageResult("silflow", summary,
+                Json.write(Maps.of("count", 1, "chars", text.length(), "lines", lines.size(),
+                        "assets", List.of(Maps.of("uri", target.toUri().toString())))),
+                List.of(asset), false);
     }
 
-    private byte[] postForBytes(SilflowClient client, PluginContext ctx, String path, String body) {
+    /** 台词合并成一段：用句号收尾并连成一句，让 TTS 的语气连贯。 */
+    private String join(List<String> lines) {
+        if (lines.isEmpty()) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String l : lines) {
+            if (sb.length() > 0) {
+                sb.append(' ');
+            }
+            sb.append(l);
+        }
+        return sb.toString();
+    }
+
+    private byte[] postForBytes(PluginContext ctx, String path, String body) {
         // 复用 SilflowClient 的凭证与错误处理语义，这里单独走字节流
         String key = ctx.config("drama.model.silflow.api-key", "SILFLOW_API_KEY", null);
         if (key == null || key.isBlank()) {
@@ -124,19 +163,6 @@ public class SilflowTtsEngine implements TtsEngine {
             throw new IllegalStateException("silflow 配音调用失败: "
                     + e.getClass().getSimpleName() + ": " + e.getMessage(), e);
         }
-    }
-
-    /** 取要合成的文本：优先分镜镜头台词，退回剧本第一句。 */
-    private String textOf(StageRequest request) {
-        String sb = request.upstreamJson("STORYBOARD");
-        if (sb != null && !sb.isBlank()) {
-            return "这是短剧配音示例台词。";
-        }
-        String script = request.upstreamJson("SCRIPT");
-        if (script != null && !script.isBlank()) {
-            return "这是短剧配音示例台词。";
-        }
-        return null;
     }
 
     private String kb(long size) {
