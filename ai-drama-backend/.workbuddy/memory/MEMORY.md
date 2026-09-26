@@ -22,7 +22,11 @@
 - 有 `http_proxy` 劫持 ⇒ curl 访问本机必须 `--noproxy '*'`；Vite 代理靠 `vite.config.js` 顶部
   `delete process.env.HTTP_PROXY/...` 兜住。
 - `nohup ... &` 留不住进程；Bash 工具的 `run_in_background: true` 可以跨调用存活（会话结束回收）。
+  用 `( ... ) &` 子 shell 起服务也会立刻死（日志只剩 Spring banner）——老实用 `run_in_background`。
 - 输出的中文可能是 GBK，必要时用 python 转码。
+- **Bash 里内联 `python -c "长脚本"` / `node -e "长脚本"` 会被沙箱拒绝**
+  （`sandbox-center cmd decisionRecord missing actual resource subject`）。
+  写法：把脚本写成仓库内 `.run/xxx.py` 再执行。**`/tmp` 路径同样不可用**，临时文件一律放 `.run/`。
 
 ## 数据库命名
 - `spring.jpa.hibernate.naming` 默认策略 ⇒ **列名是 snake_case**（`owner_id`、`created_at`）。
@@ -41,6 +45,7 @@
 | `docs/verify-manual-override.sh` | 人工干预 37 项：契约/回显/文本覆盖/素材上传/优化/应用续跑/撤销（**只测不启**） |
 | `docs/verify-json-serialization.sh` | `Json.write` 对 record/枚举的序列化 26 项，**纯 JDK，不起服务、不连库** |
 | `docs/verify-regression-sweep.sh` | 零成本回归总门 11 项（含**能力接口数 = 19**，新增能力后要同步改这里） |
+| `docs/verify-workbuddy-bridge.sh` | WorkBuddy 交接通道 33 项：路由落地 / 缺口不被静默顶替 / 价格目录归类 / 交接目录结构 / 端到端 COMPLETED + 真首帧图 / 负向 ok=false 必须 FAILED |
 | `docs/ui-manual-override.mjs` | 真浏览器点人工干预面板 28 项（创建项目→优化→保存→撤销→抓控制台/4xx） |
 | `docs/ui-plan-picker.mjs` | 真浏览器点「选套餐 → 点订阅」27 项（含**我的订阅只 1 行 + 切换痕迹已渲染**） |
 | `docs/verify-all.sh` | 一把梭 |
@@ -73,7 +78,7 @@
      **键会整个消失**，前端/脚本一律用 `row.xxx`（undefined 安全）或 `d.get('xxx')` 读。
 4. **默认档 mock 成片无音轨 ⇒ COMPOSE 明确失败是正确行为**（README:370 §1.1 复验门）。
    demo 档不是关掉这道门，而是让 mock 真的 ffmpeg 合成带音轨的 mp4。**门本身没有特判**。
-5. **插件 jar 由构建自动刷新**：7 个插件 pom 各带 `maven-resources-plugin:copy-resources`
+5. **插件 jar 由构建自动刷新**：8 个插件 pom 各带 `maven-resources-plugin:copy-resources`
    （`overwrite=true`）拷到 `drama-server/plugins/`。改插件代码后**必须重新 `mvn package`**，
    否则宿主加载旧包（症状：改了代码完全没生效）。
 6. **探产物必须 `ffmpeg -loglevel info`**：`Duration`/`Audio:` 是 info 级，用 `error` 会全部丢失。
@@ -89,6 +94,34 @@
    · 枚举输出 `name()` 而不是 `Enum.toString()`。
    · **断言"有内容"不等于断言"内容是对的"**：老门的断言只有"回显长度 > 50"，
      而坏掉的 `toString()` 文本有 668 字符、**比正确 JSON 还长**，所以照样通过。
+
+8. **WorkBuddy 只能走「Agent 交接通道」，不能直连**。
+   它的模型调用走客户端 SDK + 同源 Origin 校验，后端服务打不进去，官方也**禁止自建 BFF 转调**。
+   实现是 `plugins/agent-bridge-plugin`（`providerId=workbuddy`，7 个 provider）：
+   把 system+user+结构化 input 落成 `inbox/<callId>.req.json`，阻塞轮询 `outbox/<callId>.res.json`，
+   拿到后按**普通插件产出**返回（下游/计费/质检一行不改），请求与产出一起归档到 `archive/<callId>/`。
+   · **等不到就显式 FAILED**（`drama.model.workbuddy.timeout-sec`，默认 900s），**绝不静默回落 mock**
+     —— 静默回落是本项目最贵的一类事故（复盘 §2.1）。
+   · `assetsOf` **校验文件真实存在**；每个 provider 的 `validate()` 只做能被证伪的硬校验
+     （集/场数精确匹配、`passed` 字段必须存在、角色必须覆盖全部出场角色、`verdicts` 数 == 镜头数…）。
+   · WorkBuddy 目录里**没有视频/TTS/音乐模型** ⇒ 图生视频/配音/BGM/字幕/成片合成**必然留 mock**，
+     由 `/api/models/coverage` 如实报出。**不许硬凑、不许顶到没配 key 的 provider**。
+   · `ModelPriceCatalog` 是「三家 · 36 条」，WorkBuddy 的 `estCostYuanPerCall` **一律留空**
+     （积分倍率口径，官方不公开倍率换多少钱；折算一个猜出来的数字比不折算更糟）。
+     `directCallable` 的语义是「**这个 provider 真的能被调到**」而不是「有没有 URL」——
+     通道实现了哪个能力，哪个能力才算可调用。
+   · 交接目录 `drama-server/work/agent-bridge/` 已在 `.gitignore`（**运行期数据**：含提示词与模型产出）。
+   · 起停与测试见 `docs/WorkBuddy交接通道.md`（含最简三条命令）。
+   · 夹具在 **`docs/handoff-payloads/`（入库目录）**，不在 `.run/`——
+     放 `.run/` 会让新克隆的机器没有夹具，"最简测试方案"直接跑不起来。
+     含一张 2.19MB 的真实首帧图，`ImageGenerator.json` 的 `sourceFile` 相对夹具目录解析。
+
+9. **`PluginRegistry.switchModelLayer` 必须在插件装载「之后」调用**（曾经是死代码）。
+   老实现放在装载循环之前，那时 `kernel.registry` 还是空的 ⇒ `providerIds()` 返回空 ⇒
+   `routed` 恒 0、`--drama.model.provider=X` 形同虚设，**日志那句「N 项能力路由生效」永远不打印**。
+   同时补了 `DramaKernel.alignBaseline()`：覆盖路由时一并改写 `baseline`，
+   否则 `POST /api/models/reset` 会退回 **mock** 而不是退回启动 provider（用户以为只是"取消选型"，
+   实际产线从真模型悄悄变成假数据）。改这两处后**必须跑 `verify-workbuddy-bridge.sh` 第 ① 节**。
 
 ## 写验证脚本的硬要求
 - **每条断言都必须有失败分支**。只写 `if ... then ok` 的软断言比没有断言更危险——
@@ -108,6 +141,8 @@
 - **demo 档**（`--spring.profiles.active=demo`）：PG `demo` schema + `./data-demo/`，
   mock 合成带音轨 mp4 ⇒ 11 工序跑到 COMPLETED。配置见 `application-demo.yml`。
   重置：`DROP SCHEMA demo CASCADE;` + 删 `drama-server/data-demo/`。
+- **WorkBuddy 档**（`bash docs/start-workbuddy.sh`）：demo schema + `--drama.model.provider=workbuddy`
+  `--drama.model.available-providers=workbuddy`。7 项能力走 `agent-bridge` 交接，5 道工序留 mock。
 
 ## Git 仓库与远程备份
 - **★ 仓库根已迁到 `D:/project/code/ai-drama`（monorepo）**，布局：

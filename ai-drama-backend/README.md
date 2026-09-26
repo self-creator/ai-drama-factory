@@ -19,7 +19,7 @@ Java 21 + Spring Boot 3.3 + **PF4J 插件容器 + Cordis 响应式内核** + 事
 │  │ DramaKernel：能力＝响应式 coeffect（provider 撤走→drain）│ │
 │  └───────────────────────────────────────────────────────┘  │
 │  PluginRegistry（PF4J JarPluginManager）                    │
-│      └── ./plugins/*.jar 热插拔（7 个插件）                  │
+│      └── ./plugins/*.jar 热插拔（8 个插件）                  │
 └─────────────────────┬──────────────────────────────────────┘
                       │ 只依赖 drama-plugin-api SPI
    ┌──────────┬───────┴────────┬───────────────┬─────────────┐
@@ -45,13 +45,25 @@ Java 21 + Spring Boot 3.3 + **PF4J 插件容器 + Cordis 响应式内核** + 事
 
 | 平台 | providerId | 计价口径 | 可直连 |
 |---|---|---|---|
-| 硅基流动 | `silflow` | 元/百万 token、元/张、元/**个**（视频）、元/千字符（TTS） | ✅ |
-| 火山方舟 | `volc-ark` | 元/百万 token（按输入长度分档）、元/张、视频按分辨率+时长折算 | ✅（TTS 需另配 key，故未实现） |
-| WorkBuddy | `workbuddy` | **积分倍率**（x0.00 ~ x1.62），官方不公开倍率换多少钱 | ❌ 无第三方端点，只能 Agent 交接 |
+| 硅基流动 | `silflow` | 元/百万 token、元/张、元/**个**（视频）、元/千字符（TTS） | ✅ HTTP 直连 |
+| 火山方舟 | `volc-ark` | 元/百万 token（按输入长度分档）、元/张、视频按分辨率+时长折算 | ✅ HTTP 直连（TTS 需另配 key，故未实现） |
+| WorkBuddy | `workbuddy` | **积分倍率**（x0.00 ~ x1.62），官方不公开倍率换多少钱 | ⚠️ 无第三方端点 ⇒ 走本项目自己的 **Agent 交接通道** |
+
+**WorkBuddy 是唯一一个"不能直连、但确实接进来了"的平台。**
+它的模型调用走客户端 SDK + 同源校验、官方也禁止自建 BFF 转调，所以 `agent-bridge` 插件
+把"要模型做的事"落成 `inbox/<callId>.req.json`，阻塞等 `outbox/<callId>.res.json` 由智能体产出回写。
+能拿到 6 个能力（剧本/合规/角色/分镜/首帧图/质检）+ 文本优化，共 **7 项路由**；
+WorkBuddy 目录里**没有任何视频/TTS/音乐模型**，那 5 道工序如实留在 mock。
+盘点与最简测试方案见 [`docs/WorkBuddy交接通道.md`](docs/WorkBuddy交接通道.md)。
+
+> 因此 `directCallable` 的含义是「**这个 provider 真的能被调到**」，不是「有没有 URL」——
+> 通道实现了哪个能力，哪个能力才算可调用。把不可调用的东西排进方案是骗人。
 
 **为什么需要"折算"**：三家的单位根本不可比（`元/个` vs `元/百万 token` vs `倍率`）。
-`ModelPriceCatalog` 把每条价格折算成一个标量 `estCostYuanPerCall`（一次调用约多少钱，按本项目典型用量），
+`ModelPriceCatalog`（三家 · 36 条 · 缺失 `sourceUrl` 0 条）把每条价格折算成一个标量
+`estCostYuanPerCall`（一次调用约多少钱，按本项目典型用量），
 **只有它参与排序**；官方原样单价保留在 `priceYuan` 字段做溯源，且**每条都带 `sourceUrl`**（不接受"凭记忆写数字"）。
+WorkBuddy 的 `estCostYuanPerCall` **一律留空**——折算一个猜出来的数字比不折算更糟。
 
 **成本排序算法**（`ModelPrice.costRankKey()`）：
 
@@ -82,6 +94,61 @@ POST /api/models/probe?providerId=&capability=  （ADMIN）★ 单能力连通�
 2. **`reset` 不是"清空路由"**。清空会让剧本/图片/视频退回"按 order 兜底"，也就是**静默回落 mock**：
    用户点了"重置"，产线从真模型变成假数据，而接口全绿、毫无报错。正确语义是回到"启动时
    `drama.model.provider` 推导出来的路由"。
+
+## WorkBuddy 交接通道：没有可直连端点的模型怎么接进来
+
+**问题**：WorkBuddy 的模型能力在一个只能由客户端 SDK 调用、且做同源 Origin 校验的通道后面。
+后端服务打不进去，官方也明确禁止自建 BFF 反向代理转调。—— 但它的模型目录是真的（52 条，含免费档 `hy3`），
+不用就白白浪费。
+
+**解法**：把"调用"降级成"交办"。`agent-bridge-plugin` 实现 7 个 provider（`providerId=workbuddy`），
+每个 provider 在 `generate()` 里做同样一件事：
+
+```
+组装 system + user + 结构化 input  →  inbox/<callId>.req.json
+                                    ↓  阻塞轮询 outbox（默认 700ms）
+校验响应 JSON / 校验产出文件真实存在  ←  outbox/<callId>.res.json
+                                    ↓
+归档到 archive/<callId>/（请求与产出成对留痕，事后可复盘"模型收到什么、回了什么"）
+```
+
+拿到产出后**按普通插件产出返回**，所以下游插件、处理器、质检、计费**一行都不用改**——
+和人工干预是同一个思路：**新增的输入形态沿用既有契约的形态**，而不是新造一条旁路。
+
+### 三条不肯让步的设计
+
+| 决定 | 理由 |
+|---|---|
+| **等不到产出就显式 FAILED**（默认 900s 超时） | 静默回落 mock 是本项目最贵的一类事故：用户看着 WorkBuddy 的产出位、实际拿到假数据，而接口全绿、日志无异常 |
+| **`assetsOf` 校验文件真实存在** | "写了个路径"不等于"文件在那儿"。假 mp4 是 180B、假 mp3 是 111B —— 体积是唯一稳定的照妖镜 |
+| **缺口如实披露，不硬凑** | WorkBuddy 没有视频/TTS/音乐模型，那 5 道工序就留在 mock，由 `/api/models/coverage` 报出来。**绝不静默顶到没配 key 的 provider**（一调用就 401，比"还在用 mock"更糟） |
+
+### 插件侧的契约校验（不信任产出）
+
+每个 provider 的 `validate()` 只做**能被证伪**的硬校验，例如：
+
+- `ScriptGenerator`：集数 / 场数必须**精确匹配**请求
+- `ComplianceChecker`：`passed` 字段必须存在 —— **"没写结论" ≠ "检查通过"**
+- `CharacterDesigner`：必须覆盖剧本里**全部**出场角色，且每个角色至少 1 条 `referenceImagePrompts`
+- `StoryboardGenerator`：`episodes` 长度 == 集数，每个镜头 `imagePrompt`/`motionPrompt` 非空
+- `QualityInspector`：`verdicts` 数量必须**等于镜头数**（少判几个镜头不算通过）
+- `ImageGenerator`：`assets.size()` 必须等于镜头数
+
+不合格直接抛异常让工序失败。**宁可失败也不要一份"看起来像模像样"的坏产物往下游流。**
+
+### 怎么用
+
+```bash
+bash docs/start-workbuddy.sh                                    # 起服务（demo schema + provider=workbuddy）
+node docs/agent-bridge.mjs pending                              # 看挂起了什么
+node docs/agent-bridge.mjs show <callId>                        # 完整提示词
+node docs/agent-bridge.mjs payload <callId> 产出.json --summary "…"   # 回写（内置契约体检）
+node docs/agent-bridge-autofill.mjs --fixtures docs/handoff-payloads  # 夹具驱动，回归用
+bash docs/verify-workbuddy-bridge.sh                            # 33 项门禁
+```
+
+交接目录 `drama-server/work/agent-bridge/{inbox,outbox,archive}` 放在 `data` / `data-demo` 的
+**共同兄弟目录**下，路径不随 profile 漂移。
 
 ## 用户与权限 / 数据分析 / 多平台分发 / 市场看盘 / 收入计费
 
@@ -117,7 +184,7 @@ POST /api/models/probe?providerId=&capability=  （ADMIN）★ 单能力连通�
 mvn clean package -DskipTests
 
 # 插件 jar **由构建自动拷到 drama-server/plugins/**：
-# 7 个插件 pom 各带一个 maven-resources-plugin:copy-resources（phase=package，
+# 8 个插件 pom 各带一个 maven-resources-plugin:copy-resources（phase=package，
 # outputDirectory 指到 drama-server/plugins，<overwrite>true</overwrite> 必须显式写——
 # 默认 false 正是"改了插件代码完全没生效"那个坑）。
 # 它只拷 ${finalName}.jar，所以 shading 产生的 original-*.jar 不会混进去。

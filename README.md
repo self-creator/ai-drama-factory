@@ -29,7 +29,7 @@
 ├── ai-drama-backend/        后端
 │   ├── drama-server/          Spring Boot 宿主：REST API / 流水线编排 / 计费域
 │   ├── drama-plugin-api/      插件 SPI（19 个能力接口）
-│   ├── plugins/               7 个插件：mock 三件套 + 真实模型 + 火山方舟 + 市场数据源
+│   ├── plugins/               8 个插件：mock 三件套 + 真实模型 + 火山方舟 + 市场数据源 + WorkBuddy 交接
 │   └── docs/                  验证脚本矩阵 + 演示环境说明
 └── ai-drama-frontend/       前端 Vue 3 单页应用（15 个页面）
 ```
@@ -69,27 +69,35 @@ ffmpeg 可用 `-Ddrama.model.ffmpeg-path=<绝对路径>` 或环境变量 `FFMPEG
 | `editor` | `editor123` | 编辑 |
 | `reviewer` | `reviewer123` | 审核员 |
 
-## 两个运行档位
+## 三个运行档位
 
 | 档位 | 命名空间 | mock 成片 | 流水线结果 |
 |---|---|---|---|
 | 默认 | `public` schema | 180B 占位、**无音轨** | 跑到合成阶段**按设计失败** |
 | demo | 独立 `demo` schema | ffmpeg 合成带音轨小 mp4 | 11 道工序跑满 **COMPLETED** |
+| WorkBuddy | 独立 `demo` schema | 同上（视频类仍是 mock） | 7 项能力走 WorkBuddy 交接，11 道工序 **COMPLETED** |
 
 ```bash
 java -jar target/drama-server-1.0.0.jar --spring.profiles.active=demo --server.port=8080
+bash docs/start-workbuddy.sh          # demo schema + --drama.model.provider=workbuddy
 ```
 
 > 默认档在合成阶段失败**不是 bug**：成片复验门要求产出必须有音轨，而 mock 占位文件没有。
 > demo 档并没有关掉这道门，只是让 mock 真的合成一个带音轨的文件——**复验门本身没有任何特判**。
 
+> WorkBuddy 档的特别之处在于：它的模型能力**没有可直连的 HTTP 端点**（走客户端 SDK + 同源校验，
+> 官方禁止自建 BFF 转调），所以由插件把请求落成文件、等智能体产出后回写。
+> 等不到就**显式 FAILED**，绝不静默回落 mock。详见
+> [`docs/WorkBuddy交接通道.md`](ai-drama-backend/docs/WorkBuddy交接通道.md)。
+
 ## 文档
 
 | 文档 | 内容 |
 |---|---|
-| [`ai-drama-backend/README.md`](ai-drama-backend/README.md) | 架构、19 个能力 SPI、模型层定价与智能选型、计费域、**人工干预机制** |
+| [`ai-drama-backend/README.md`](ai-drama-backend/README.md) | 架构、19 个能力 SPI、模型层定价与智能选型、计费域、**人工干预机制**、**WorkBuddy 交接通道** |
 | [`ai-drama-frontend/README.md`](ai-drama-frontend/README.md) | 15 个页面清单、路由守卫、前端约定 |
-| [`ai-drama-backend/docs/演示环境.md`](ai-drama-backend/docs/演示环境.md) | demo 档重置与验证脚本用法 |
+| [`ai-drama-backend/docs/演示环境.md`](ai-drama-backend/docs/演示环境.md) | 三个档位（默认 / demo / WorkBuddy）起停与验证脚本用法 |
+| [`ai-drama-backend/docs/WorkBuddy交接通道.md`](ai-drama-backend/docs/WorkBuddy交接通道.md) | 工序→模型全景盘点、交接通道原理、**最简测试方案** |
 
 ## 验证脚本
 
@@ -101,5 +109,6 @@ node   docs/ui-sweep.mjs           # 真浏览器逐页巡检所有路由
 bash   docs/verify-demo-e2e.sh     # demo 档端到端：11 工序跑到 COMPLETED
 bash   docs/verify-manual-override.sh  # 人工干预：契约/回显/覆盖/上传/续跑/撤销
 bash   docs/verify-json-serialization.sh  # Json 对 record 的序列化（纯 JDK，不用起服务）
+bash   docs/verify-workbuddy-bridge.sh     # WorkBuddy 交接通道 33 项（需先 start-workbuddy.sh）
 bash   docs/verify-all.sh          # 一把梭
 ```

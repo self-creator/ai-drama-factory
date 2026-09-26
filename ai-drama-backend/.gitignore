@@ -1,6 +1,8 @@
 target/
 data/
 data-demo/
+# WorkBuddy Agent 交接目录（运行期数据：提示词 + 模型产出）
+drama-server/work/
 *.log
 .idea/
 *.iml
