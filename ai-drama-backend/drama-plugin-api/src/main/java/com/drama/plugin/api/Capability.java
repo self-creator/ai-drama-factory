@@ -3,7 +3,7 @@ package com.drama.plugin.api;
 import java.util.List;
 
 /**
- * 全部 18 个能力接口的目录。
+ * 全部 19 个能力接口的目录。
  *
  * <p>这是"能力 → 接口"映射的唯一权威来源：{@code CapabilityCatalog}（宿主）与插件注册都从这里取，
  * 不允许在任何地方手写清单（复盘 §2.1：硬编码注册清单 ⇒ 静默回落 mock，是这类事故里最贵的一类）。
@@ -28,6 +28,9 @@ public enum Capability {
     // ---------- 生产类：不绑定工序（由阶段内按需调用） ----------
     SOUND_FX_PROVIDER("SoundFxProvider", "音效", null, SoundFxProvider.class),
     LIP_SYNC_PROCESSOR("LipSyncProcessor", "口型同步", null, LipSyncProcessor.class),
+
+    // ---------- 人工干预：按需调用，不绑定工序 ----------
+    TEXT_OPTIMIZER("TextOptimizer", "文本优化", null, TextOptimizer.class),
 
     // ---------- 运营类 ----------
     DISTRIBUTION_PLATFORM("DistributionPlatform", "分发平台", null, DistributionPlatform.class),
@@ -68,7 +71,7 @@ public enum Capability {
         return spiType;
     }
 
-    /** SPI 接口总数（18）。 */
+    /** SPI 接口总数（19）。 */
     public static List<Capability> all() {
         return List.of(values());
     }

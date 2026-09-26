@@ -11,6 +11,7 @@ import com.drama.server.kernel.DramaKernel;
 import com.drama.server.model.entity.DramaProject;
 import com.drama.server.progress.StageProgressService;
 import com.drama.server.repo.DramaProjectRepository;
+import com.drama.server.service.StageOverrideService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
@@ -47,6 +48,7 @@ public class PipelineOrchestrator {
     private final DramaProjectRepository projectRepo;
     private final ApplicationEventPublisher events;
     private final StageProgressService progress;
+    private final StageOverrideService overrideService;
     private final Map<StageKey, StageHandler> handlers = new EnumMap<>(StageKey.class);
 
     /** 正在跑的项目：防止同一项目被并发启动两次。 */
@@ -56,12 +58,14 @@ public class PipelineOrchestrator {
                                 DramaProjectRepository projectRepo,
                                 ApplicationEventPublisher events,
                                 StageProgressService progress,
+                                StageOverrideService overrideService,
                                 List<StageHandler> stageHandlers) {
         this.kernel = kernel;
         this.catalog = catalog;
         this.projectRepo = projectRepo;
         this.events = events;
         this.progress = progress;
+        this.overrideService = overrideService;
         stageHandlers.forEach(h -> handlers.put(h.stage(), h));
         log.info("[pipeline] 注册阶段处理器: {}",
                 java.util.Arrays.stream(StageKey.values()).filter(handlers::containsKey).toList());
@@ -110,6 +114,17 @@ public class PipelineOrchestrator {
         // 重试时把已完成的阶段产出捞回来复用（省掉重复的真金白银）
         if (fromStage != null && reuseAssets) {
             outcomes.putAll(loadCompletedOutcomes(project));
+        }
+
+        // ★ 人工覆盖最后注入，所以优先级最高：用户对某一环给了自己的东西，
+        //   这一环的产物就是他的，而不是机器刚生成的。放在这里而不是散落到各处理器里，
+        //   是为了保证"人工产物与插件产物走完全相同的下游路径"——下游一行都不用改。
+        Map<String, StageOutcome> manual = overrideService.outcomesOf(project.getId());
+        if (!manual.isEmpty()) {
+            outcomes.putAll(manual);
+            overrideService.noteInjection(project.getId(), new ArrayList<>(manual.keySet()));
+            log.info("[pipeline] 项目 {} 注入 {} 道工序的人工产物: {}",
+                    project.getId(), manual.size(), manual.keySet());
         }
 
         DramaSpec spec = new DramaSpec(project.getTitle(), project.getTheme(), project.getStyle(),

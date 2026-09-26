@@ -7,7 +7,7 @@ import org.springframework.stereotype.Component;
 import java.util.List;
 
 /**
- * 内核的"到底有哪些东西"的唯一权威目录：**18 个能力接口 + 11 道工序 + 4 个定时任务**。
+ * 内核的"到底有哪些东西"的唯一权威目录：**19 个能力接口 + 11 道工序 + 4 个定时任务**。
  *
  * <p>关键设计：这里只声明**需求**（哪个工序依赖哪些能力），不声明"谁来提供"。
  * "谁来提供"永远从内核实际注册结果推导（复盘 §2.1）。
@@ -83,7 +83,7 @@ public class CapabilityCatalog {
         return StageKey.values().length + JobKey.values().length;
     }
 
-    /** 能力接口总数：18。 */
+    /** 能力接口总数：19。 */
     public int capabilityCount() {
         return Capability.values().length;
     }

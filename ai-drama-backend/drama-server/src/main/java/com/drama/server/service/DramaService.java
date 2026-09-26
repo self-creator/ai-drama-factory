@@ -45,6 +45,7 @@ public class DramaService {
     private final PipelineOrchestrator orchestrator;
     private final CreditService creditService;
     private final ApplicationEventPublisher events;
+    private final StageOverrideService overrideService;
 
     @Value("${drama.billing.min-credits-to-start:1}")
     private long minCreditsToStart;
@@ -52,7 +53,7 @@ public class DramaService {
     public DramaService(DramaProjectRepository projectRepo, DramaEpisodeRepository episodeRepo,
                         DramaSceneRepository sceneRepo, MediaAssetRepository assetRepo,
                         PipelineOrchestrator orchestrator, CreditService creditService,
-                        ApplicationEventPublisher events) {
+                        ApplicationEventPublisher events, StageOverrideService overrideService) {
         this.projectRepo = projectRepo;
         this.episodeRepo = episodeRepo;
         this.sceneRepo = sceneRepo;
@@ -60,6 +61,7 @@ public class DramaService {
         this.orchestrator = orchestrator;
         this.creditService = creditService;
         this.events = events;
+        this.overrideService = overrideService;
     }
 
     // ------------------------------------------------------------------ 创建
@@ -174,6 +176,73 @@ public class DramaService {
         return p;
     }
 
+    // ------------------------------------------------------------------ 人工干预：应用并续跑
+
+    /**
+     * ★ 应用人工产物并续跑 —— "随时把用户的稿子插进工序"的入口。
+     *
+     * <p>语义是：这一环用户已经出活儿了，**不再跑它**，直接从**下一道工序**接着往下走。
+     * 于是人工产物成了下游的输入：改了剧本，后面合规/角色/分镜/出图全部跟着变；
+     * 换了一张首帧，图生视频用的就是那张图。
+     *
+     * <p>两个刻意的边界：
+     * <ul>
+     *   <li><b>跑最后一道（成片合成）时没有"下一道"</b>，此时人工产物就是成品，
+     *       项目直接收成 COMPLETED —— 而不是假装重跑一遍再覆盖它。</li>
+     *   <li><b>COMPLETED 的项目也允许应用</b>：片子已经跑完了才发现某个镜头不满意，
+     *       是完全正常的诉求，没理由逼用户先删项目。</li>
+     * </ul>
+     */
+    public Map<String, Object> applyManual(String projectId, StageKey stage, String operatorId) {
+        DramaProject p = projectRepo.findById(projectId).orElseThrow(
+                () -> new IllegalArgumentException("项目不存在: " + projectId));
+
+        if (orchestrator.isRunning(projectId)) {
+            throw new IllegalStateException("项目正在生产中，请等这一轮跑完再应用人工产物");
+        }
+        if (!overrideService.hasOverride(projectId, stage)) {
+            throw new IllegalStateException("工序 [" + stage.displayName()
+                    + "] 还没有人工产物——请先提交文本或上传素材，再点应用");
+        }
+
+        List<StageKey> after = stage.afterSelf();
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("projectId", projectId);
+        out.put("appliedStage", stage.name());
+        out.put("appliedStageName", stage.displayName());
+
+        if (after.isEmpty()) {
+            // 最后一道：人工成片即成品
+            p.setStatus(DramaProject.Status.COMPLETED);
+            p.setCurrentStage(null);
+            p.setLastCompletedStage(stage.name());
+            p.setLastError(null);
+            if (p.getStartedAt() == null) {
+                p.setStartedAt(java.time.Instant.now());
+            }
+            p.setFinishedAt(java.time.Instant.now());
+            projectRepo.save(p);
+            events.publishEvent(new DramaEvents.DramaFinished(projectId,
+                    DramaProject.Status.COMPLETED.name(), null));
+            out.put("resumedFrom", null);
+            out.put("status", p.getStatus().name());
+            out.put("message", "已是最后一道工序，人工成片直接作为成品，项目标记为 COMPLETED");
+            log.info("[drama] 项目 {} 应用人工成片，直接收为 COMPLETED", projectId);
+            return out;
+        }
+
+        StageKey next = after.get(0);
+        retry(projectId, next, operatorId);
+        out.put("resumedFrom", next.name());
+        out.put("resumedFromName", next.displayName());
+        out.put("status", DramaProject.Status.RUNNING.name());
+        out.put("message", "已把人工产物作为 [" + stage.displayName() + "] 的产出，从 ["
+                + next.displayName() + "] 继续生产");
+        log.info("[drama] 项目 {} 应用 {} 的人工产物，从 {} 续跑",
+                projectId, stage.displayName(), next.displayName());
+        return out;
+    }
+
     // ------------------------------------------------------------------ 查询
 
     public DramaProject require(String projectId) {
@@ -285,6 +354,7 @@ public class DramaService {
         assetRepo.deleteByProjectId(projectId);
         sceneRepo.deleteByProjectId(projectId);
         episodeRepo.deleteByProjectId(projectId);
+        overrideService.deleteAllOf(projectId);
         projectRepo.delete(p);
 
         Map<String, Object> out = new LinkedHashMap<>();

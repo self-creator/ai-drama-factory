@@ -10,6 +10,9 @@ public interface MediaAssetRepository extends JpaRepository<MediaAsset, String> 
     /** 默认查询必须排除已被取代的资产——否则重跑会让列表越滚越长。 */
     List<MediaAsset> findByProjectIdAndSupersededFalseOrderByCreatedAtAsc(String projectId);
 
+    /** 含已取代的全量（人工覆盖撤销时要按 uri 反查并清理）。 */
+    List<MediaAsset> findByProjectIdOrderByCreatedAtAsc(String projectId);
+
     List<MediaAsset> findByProjectIdAndAssetTypeAndSupersededFalseOrderByCreatedAtAsc(String projectId,
                                                                                      String assetType);
 
