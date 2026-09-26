@@ -103,6 +103,24 @@
         <el-table-column label="创建时间" width="170">
           <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
         </el-table-column>
+        <!-- 成片下载：只给真出了成片的项目，按集选。没成片就不摆按钮 -->
+        <el-table-column label="成片" width="140">
+          <template #default="{ row }">
+            <el-dropdown v-if="filmsOf(row).length" @command="(eid) => downloadFilm(row, eid)">
+              <el-button size="small" type="primary" plain>
+                下载成片<el-icon><ArrowDown /></el-icon>
+              </el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item v-for="ep in filmsOf(row)" :key="ep.id" :command="ep.id">
+                    第 {{ ep.episodeNo }} 集
+                  </el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+            <span v-else class="muted">—</span>
+          </template>
+        </el-table-column>
         <template #empty><div class="empty-note">还没有项目，去「剧目管理」创建一个吧</div></template>
       </el-table>
     </el-card>
@@ -111,8 +129,10 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue'
-import { Refresh, Plus, Film, CircleCheck, Loading, Coin } from '@element-plus/icons-vue'
+import { Refresh, Plus, Film, CircleCheck, Loading, Coin, ArrowDown } from '@element-plus/icons-vue'
 import { workspaceApi } from '@/api/workspace'
+import { dramaApi, exportApi } from '@/api/drama'
+import { downloadWithAuth, safeFileName } from '@/utils/download'
 import { useUserStore } from '@/stores/user'
 import PageHeader from '@/components/PageHeader.vue'
 import { PROJECT_STATUS_LABELS, PROJECT_STATUS_TAG, ROLES } from '@/utils/constants'
@@ -123,6 +143,8 @@ const loading = ref(false)
 const overview = ref(null)
 const projects = ref([])
 const activity = ref([])
+/** projectId → 该剧真出了成片的分集。目录里没有的项目不摆下载按钮。 */
+const filmMap = ref({})
 
 const statCards = computed(() => {
   const st = overview.value?.stats || {}
@@ -148,6 +170,40 @@ async function load() {
   } finally {
     loading.value = false
   }
+  // 成片列表单独拉，不占首屏渲染——它是"想下才关心"的次要信息，
+  // 失败也不该把整个工作台拖成错误态。
+  loadFilms(projects.value)
+}
+
+// ------------------------------------------------------------------ 成片下载
+
+function filmsOf(row) {
+  return filmMap.value[row.id] || []
+}
+
+/** 只为列表里已完成的项目补查分集（列表只显示 5 条，不值得全量拉）。 */
+async function loadFilms(list) {
+  const targets = list.filter((p) => p.status === 'COMPLETED')
+  if (!targets.length) {
+    filmMap.value = {}
+    return
+  }
+  const pairs = await Promise.all(
+    targets.map(async (p) => {
+      const eps = await dramaApi.episodes(p.id).catch(() => [])
+      const films = (Array.isArray(eps) ? eps : eps?.items || []).filter((e) => e.filmUri)
+      return [p.id, films]
+    }),
+  )
+  filmMap.value = Object.fromEntries(pairs)
+}
+
+async function downloadFilm(row, eid) {
+  const ep = filmsOf(row).find((e) => e.id === eid)
+  await downloadWithAuth(
+    exportApi.filmUrl(row.id, eid),
+    safeFileName(`${row.title}-第${ep?.episodeNo ?? ''}集.mp4`),
+  )
 }
 
 onMounted(async () => {

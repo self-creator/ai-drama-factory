@@ -28,6 +28,23 @@
             </el-dropdown-menu>
           </template>
         </el-dropdown>
+        <!-- 成片下载：只在真有 filmUri 的集上出现，没有就不给假按钮 -->
+        <el-dropdown v-if="filmEpisodes.length" @command="downloadFilm">
+          <el-button type="success" :icon="Download">
+            下载成片<el-icon><ArrowDown /></el-icon>
+          </el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item v-for="ep in filmEpisodes" :key="ep.id" :command="ep.id">
+                第 {{ ep.episodeNo }} 集<template v-if="ep.filmDurationMs">
+                  （{{ formatDuration(ep.filmDurationMs) }}）</template>
+              </el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
+        <el-button :icon="Download" :disabled="!assets.length" @click="downloadPackage">
+          导出整包
+        </el-button>
       </template>
     </PageHeader>
 
@@ -187,7 +204,7 @@
           </el-table-column>
           <el-table-column label="操作" width="90">
             <template #default="{ row }">
-              <el-button size="small" @click="download(row)">下载</el-button>
+              <el-button size="small" @click="downloadAsset(row)">下载</el-button>
             </template>
           </el-table-column>
           <template #empty><div class="empty-note">暂无资产</div></template>
@@ -258,9 +275,9 @@
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Refresh, Back, VideoPlay, ArrowDown } from '@element-plus/icons-vue'
+import { Refresh, Back, VideoPlay, ArrowDown, Download } from '@element-plus/icons-vue'
 import { dramaApi, exportApi } from '@/api/drama'
-import { getToken } from '@/utils/http'
+import { downloadWithAuth, safeFileName } from '@/utils/download'
 import PageHeader from '@/components/PageHeader.vue'
 import StageOverridePanel from '@/components/StageOverridePanel.vue'
 import {
@@ -298,6 +315,9 @@ const subtitleText = computed(() => {
 const canRetry = computed(() =>
   ['FAILED', 'SUSPENDED', 'CANCELLED'].includes(project.value?.status),
 )
+
+/** 有 filmUri 的分集——只有它们能下成片。没有成片就不该给按钮。 */
+const filmEpisodes = computed(() => episodes.value.filter((e) => e.filmUri))
 
 /** 已完成到第几步（用于 steps 的 active）。 */
 const activeStep = computed(() => {
@@ -399,24 +419,36 @@ async function refreshOverrideCount() {
   overrideCount.value = (Array.isArray(ov) ? ov : ov?.items || []).length
 }
 
-/** 带 token 下载（导出接口需要鉴权，直接 <a> 会 401）。 */
-async function download(row) {
-  const url = exportApi.assetUrl(id, row.id)
-  await downloadWithAuth(url, row.uri?.split('/').pop() || 'asset')
+// ------------------------------------------------------------------ 下载
+// 资产 / 成片 / 整包三个入口共用 utils/download.js：
+// 鉴权、文件名来源、blob 释放时机、失败原因展示都在那边统一处理。
+
+/** 单个媒体资产。 */
+function downloadAsset(row) {
+  return downloadWithAuth(exportApi.assetUrl(id, row.id), safeFileName(assetName(row)))
 }
 
-async function downloadWithAuth(url, filename) {
-  const resp = await fetch(url, { headers: { Authorization: `Bearer ${getToken()}` } })
-  if (!resp.ok) {
-    ElMessage.error(`下载失败（HTTP ${resp.status}）`)
-    return
-  }
-  const blob = await resp.blob()
-  const a = document.createElement('a')
-  a.href = URL.createObjectURL(blob)
-  a.download = filename
-  a.click()
-  URL.revokeObjectURL(a.href)
+/** 整集成片（按集）。 */
+function downloadFilm(eid) {
+  const ep = episodes.value.find((e) => e.id === eid)
+  return downloadWithAuth(exportApi.filmUrl(id, eid), safeFileName(filmName(ep)))
+}
+
+/** 整剧 ZIP（后端会塞一份 manifest.txt，否则解压出来全是 uuid 文件名）。 */
+function downloadPackage() {
+  const title = project.value?.title || 'drama'
+  return downloadWithAuth(exportApi.packageUrl(id), safeFileName(`${title}-全剧素材.zip`))
+}
+
+function assetName(row) {
+  const tail = String(row.uri || '').split('/').pop()
+  if (tail) return tail
+  // uri 缺失时按「类型-id」兜底，总比让浏览器存成无名的 download 强
+  return `${(row.assetType || 'asset').toLowerCase()}-${row.id}`
+}
+
+function filmName(ep) {
+  return `${project.value?.title || 'drama'}-第${ep?.episodeNo ?? ''}集.mp4`
 }
 
 /** RUNNING 时每 3 秒刷新进度（含排队位置）。 */

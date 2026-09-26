@@ -43,6 +43,12 @@ public class ExportController {
 
     private static final Logger log = LoggerFactory.getLogger(ExportController.class);
 
+    /**
+     * 产物 URI 中可能出现的存储根目录名。迁移/换机器后前缀会变，
+     * 但这些根名之后的相对片段始终有效（详见 {@link #relocate}）。
+     */
+    private static final List<String> STORAGE_ROOTS = List.of("data-demo", "data", "work");
+
     private final DramaService dramaService;
 
     public ExportController(DramaService dramaService) {
@@ -185,14 +191,60 @@ public class ExportController {
         if (uri == null || uri.isBlank()) {
             return null;
         }
+        Path direct = parse(uri);
+        if (direct != null && Files.isRegularFile(direct)) {
+            return direct;
+        }
+        Path relocated = relocate(uri);
+        if (relocated != null) {
+            log.warn("[export] 产物 URI 的绝对路径已失效，按相对片段重新定位成功：{} → {}", uri, relocated);
+            return relocated;
+        }
+        // 原样返回：交给 download() 统一报"文件不存在"，文案里带着原始 uri 便于排查
+        return direct;
+    }
+
+    private Path parse(String uri) {
         try {
-            if (uri.startsWith("file:")) {
-                return Paths.get(URI.create(uri));
-            }
-            return Paths.get(uri);
+            return uri.startsWith("file:") ? Paths.get(URI.create(uri)) : Paths.get(uri);
         } catch (RuntimeException e) {
             return null;
         }
+    }
+
+    /**
+     * 产物 URI 的**路径自愈**。
+     *
+     * <p>落库的 uri 是**绝对**路径（{@code file:///D:/…/drama-server/./data-demo/…}），
+     * 在产物生成那一刻由 {@code Path.toAbsolutePath()} 定格。项目目录一旦被移动——
+     * 换机器、改盘符、把仓库从 {@code code/} 挪进 {@code code/ai-drama/}——这些历史 uri
+     * 会**全部指空**：接口不报错、列表照常显示，只有点下载才 400「文件不存在」，
+     * 看着像下载功能坏了，其实是路径过期。本机实测 302 条资产里有 167 条是这种情况。
+     *
+     * <p>所以下载时留一条退路：把 uri 里 {@code data-demo/…}、{@code work/…} 之后的部分
+     * 当作**相对**片段，拼到当前工作目录重试。产物目录本就是相对 {@code drama-server/}
+     * 定位的，这一段在迁移前后不变，是真正稳定的部分。
+     *
+     * <p>只认 {@link #STORAGE_ROOTS} 里那几个固定根名，绝不拿用户输入去拼任意路径——
+     * 避免把「路径自愈」做成「路径穿越」。
+     */
+    private Path relocate(String uri) {
+        String normalized = uri.replace('\\', '/');
+        for (String root : STORAGE_ROOTS) {
+            int i = normalized.lastIndexOf("/" + root + "/");
+            if (i < 0) {
+                continue;
+            }
+            try {
+                Path candidate = Paths.get(normalized.substring(i + 1));
+                if (Files.isRegularFile(candidate)) {
+                    return candidate.toAbsolutePath().normalize();
+                }
+            } catch (RuntimeException ignored) {
+                // 片段含非法字符（如 Windows 保留名），继续试下一个根
+            }
+        }
+        return null;
     }
 
     private String fileName(String uri) {

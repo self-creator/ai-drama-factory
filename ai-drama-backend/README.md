@@ -372,6 +372,11 @@ ffmpeg 的 `-shortest` 在 `filter_complex` 多输出场景下，不会因为视
 | GET  | /api/dramas/{id}/export/film/{eid} | 下载单集成片（mp4） |
 | GET  | /api/dramas/{id}/export/package | 整剧 ZIP 导出 |
 | GET  | /api/dramas/{id}/assets/{aid}/download | 单个媒体资产下载 |
+
+> 三个下载接口都要 JWT，所以不能直接 `<a href>`（会 401）。前端统一走
+> `frontend/src/utils/download.js` 的 `downloadWithAuth`（带 token 取 blob、延迟释放 blob URL、
+> 失败时展示后端的中文原因）。入口：详情页「下载成片」/「导出整包」/ 资产表逐条，
+> 工作台项目表「下载成片」。产物 uri 过期时由后端 `relocate()` 自愈，见 §3.1。
 | GET  | /api/dramas/{id}/overrides/contracts | 11 道工序的干预契约（能改什么、什么格式、为什么值得改） |
 | GET  | /api/dramas/{id}/overrides | 已生效的人工覆盖清单 |
 | GET  | /api/dramas/{id}/stages/{stage}/edit-context | 编辑上下文（当前生效产物 + `currentSource` + `currentPayloadValid` + 该工序已产出素材） |
@@ -547,6 +552,27 @@ ffmpeg 每 0.5 秒输出一行进度，**写满 OS 管道缓冲区（约 64KB）
 - **根因**：axios 实例 `baseURL='/api'`，而下载函数传入的 URL 自带 `/api` 前缀 ⇒ 拼成 `/api/api/…`
   （`NoResourceFoundException: No static resource api/api/…`）。
 - **修法**：`downloadFile` 里 `startsWith('/api/')` 就把 `baseURL` 置空 —— 一处修覆盖 5 个调用点。
+
+**后续（第二轮）：修完拼路径，下载**依然**点不通**，而且是三个互不相干的原因叠在一起。
+
+1. **入口压根没接上**：`exportApi.filmUrl` / `packageUrl` 早就定义好了，却**从未被任何组件调用**——
+   详情页只有资产表里逐条下载，成片和整包没有入口；工作台则**完全没有下载**。
+   现在：详情页补「下载成片」（按集下拉，带时长）与「导出整包」；工作台项目表补「下载成片」列
+   （只为**真出了成片**的项目渲染按钮，没有就不摆假按钮）。
+2. **前端实现三个坑**：blob URL 刚 `createObjectURL` 就被 `revokeObjectURL`（成片几十 MB 必挂）、
+   `<a>` 不挂进 DOM（Firefox 不触发下载）、失败只报 `HTTP 400` 而丢掉后端的 `{message, hint}`
+   ——"文件不存在或已被清理"这种最有用的一句话被吞掉。统一抽到 `frontend/src/utils/download.js`：
+   延迟释放 blob、`appendChild` 后再 `click()`、从错误体读中文原因、从 `Content-Disposition` 取文件名。
+3. **落库 uri 是绝对路径，项目目录一移就全废**：uri 在产物生成那一刻由 `Path.toAbsolutePath()`
+   定格成 `file:///D:/…/drama-server/./data-demo/…`。仓库从 `code/` 挪进 `code/ai-drama/` 之后，
+   **302 条资产里 167 条指空**——接口不报错、列表照常显示，只有点下载才 400。
+   修法：`ExportController.relocate()` 做**路径自愈**——绝对路径不存在时，把 uri 里
+   `data-demo/…`、`work/…` 之后的片段当**相对**路径拼到当前工作目录重试。
+   只认固定根名（`STORAGE_ROOTS`），不拿用户输入拼任意路径，避免把自愈做成穿越。
+   命中的会打 `WARN 绝对路径已失效，按相对片段重新定位成功`，不静默。
+- **门禁**：`docs/verify-download.sh` —— 逐条下**全部**资产 + 成片 `ftyp` 魔数 + 整包 `PK` 魔数与
+  `manifest.txt` + 无 token 必须 401。只看 200 是不够的：0 字节和"一段 JSON 错误"都会是 200。
+  自愈前旧项目全 400，自愈后 **旧项目 PASS=18 / 新项目 PASS=19，均 FAIL=0**。
 
 ### 3.2 详情页"没数据"
 
