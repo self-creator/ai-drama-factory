@@ -85,11 +85,14 @@ public class SilflowVideoComposer implements VideoComposer {
             throw new IllegalStateException("创建合成输出目录失败: " + e.getMessage(), e);
         }
 
-        // ★ 先探测视频总时长，再交给 buildCommand 给输出**封顶**。
+        // ★ 只要要混音频，就必须先探测视频总时长给输出**封顶**。
         //   音频侧用了 apad（补成无限长静音）来防止音频成为"最短流"把画面切短，
-        //   代价是滤镜图从此不再有限 —— 没有 -t 封顶就会一路编码到 400 小时并 OOM
+        //   代价是整个滤镜图不再有限 —— 没有 -t 封顶就会一路编码到 400 小时并 OOM
         //   （实测 exit=-1073741819，产出 133MB 垃圾文件）。详见 buildCommand 注释。
-        double videoSec = probeTotalSec(ffmpeg, videos);
+        //   没有音频时不涉及无限流，也就不必为此探测（探测失败不该拖垮这种场景）。
+        double videoSec = (voices.isEmpty() && bgms.isEmpty())
+                ? 0
+                : probeTotalSec(ffmpeg, videos);
 
         List<String> cmd = buildCommand(videos, voices, bgms, out, videoSec);
         runFfmpeg(ffmpeg, cmd, out);
