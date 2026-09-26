@@ -1,6 +1,6 @@
 <template>
   <div class="page" v-loading="loading">
-    <PageHeader title="管理后台" subtitle="用户 / 套餐 / 费率 / 团队 / 内核健康 —— 整个类每个接口都先做角色校验">
+    <PageHeader title="管理后台" subtitle="用户 / 套餐 / 费率 / 团队 / 模型路由 / 内核健康 —— 整个类每个接口都先做角色校验">
       <template #actions>
         <el-button :icon="Refresh" @click="loadAll">刷新</el-button>
         <el-button type="warning" :icon="RefreshRight" :loading="reloading" @click="reloadPlugins">热重载插件</el-button>
@@ -263,6 +263,11 @@
           </el-table>
         </el-card>
       </el-tab-pane>
+
+      <!-- 模型配置：手动指定每个能力走哪个 provider + 连通性自检 -->
+      <el-tab-pane label="模型配置" name="model">
+        <ModelConfigPanel />
+      </el-tab-pane>
     </el-tabs>
 
     <!-- 用户弹窗 -->
@@ -407,6 +412,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh, RefreshRight, Plus } from '@element-plus/icons-vue'
 import { adminApi, pluginApi } from '@/api/admin'
 import PageHeader from '@/components/PageHeader.vue'
+import ModelConfigPanel from './ModelConfigPanel.vue'
 import { centsToYuan, formatTime } from '@/utils/format'
 import { ROLES, PROJECT_STATUS_TAG } from '@/utils/constants'
 

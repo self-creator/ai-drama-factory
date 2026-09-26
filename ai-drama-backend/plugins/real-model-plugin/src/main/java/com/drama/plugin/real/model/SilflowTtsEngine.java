@@ -1,6 +1,8 @@
 package com.drama.plugin.real.model;
 
 import com.drama.plugin.api.PluginContext;
+import com.drama.plugin.api.ProbeResult;
+import com.drama.plugin.api.Probeable;
 import com.drama.plugin.api.StageKey;
 import com.drama.plugin.api.TtsEngine;
 import com.drama.plugin.api.dto.MediaAssetDto;
@@ -42,10 +44,20 @@ import java.util.Map;
  * 想改成一镜一段必须连合成器的音频拼接一起改（见该类 §1.1 的说明）。
  */
 @Extension
-public class SilflowTtsEngine implements TtsEngine {
+public class SilflowTtsEngine implements TtsEngine, Probeable {
 
     private static final String DEFAULT_MODEL = "FunAudioLLM/CosyVoice2-0.5B";
     private static final String DEFAULT_VOICE = "FunAudioLLM/CosyVoice2-0.5B:alex";
+
+    /**
+     * 自检：本 provider 走硅基流动 HTTP，只验证 key 与端点
+     * （限免模型单 token 调用，成本≈0），**不产生任何付费生成**。
+     */
+    @Override
+    public ProbeResult probe(PluginContext ctx) {
+        return SilflowProbe.check(ctx, "配音合成",
+                ctx.config("drama.model.silflow.tts", "SILFLOW_TTS_MODEL", "FunAudioLLM/CosyVoice2-0.5B"));
+    }
 
     @Override
     public String providerId() {

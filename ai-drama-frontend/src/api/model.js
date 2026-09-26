@@ -19,6 +19,12 @@ export const modelApi = {
   /** ADMIN：单能力连通性自检（真打一次最小请求） */
   probe: (providerId, capability) =>
     http.post('/models/probe', {}, { params: { providerId, capability } }),
+  /** ADMIN：手动指定单个能力走哪个 provider（立即生效，不落盘） */
+  override: (capability, providerId) =>
+    http.post('/models/override', {}, { params: { capability, providerId } }),
+  /** ADMIN：撤销单个能力的手动覆盖，退回启动态基线 */
+  revokeOverride: (capability) =>
+    http.delete('/models/override', { params: { capability } }),
   /** 单能力选型 */
   select: (params) => http.get('/models/select', { params }),
 }

@@ -1,6 +1,8 @@
 package com.drama.plugin.real.model;
 
 import com.drama.plugin.api.PluginContext;
+import com.drama.plugin.api.ProbeResult;
+import com.drama.plugin.api.Probeable;
 import com.drama.plugin.api.StageKey;
 import com.drama.plugin.api.VideoGenerator;
 import com.drama.plugin.api.dto.MediaAssetDto;
@@ -58,11 +60,21 @@ import java.util.Map;
  * 所以这里不再假装它能控制分辨率。
  */
 @Extension
-public class SilflowVideoGenerator implements VideoGenerator {
+public class SilflowVideoGenerator implements VideoGenerator, Probeable {
 
     private static final String DEFAULT_MODEL = "Wan-AI/Wan2.2-I2V-A14B";
     /** 轮询间隔：太密会被限流，太疏会让"排队进度"看起来卡顿。 */
     private static final Duration POLL_INTERVAL = Duration.ofSeconds(10);
+
+    /**
+     * 自检：本 provider 走硅基流动 HTTP，只验证 key 与端点
+     * （限免模型单 token 调用，成本≈0），**不产生任何付费生成**。
+     */
+    @Override
+    public ProbeResult probe(PluginContext ctx) {
+        return SilflowProbe.check(ctx, "图生视频",
+                ctx.config("drama.model.silflow.video", "SILFLOW_VIDEO_MODEL", "Wan-AI/Wan2.2-I2V-A14B"));
+    }
 
     @Override
     public String providerId() {

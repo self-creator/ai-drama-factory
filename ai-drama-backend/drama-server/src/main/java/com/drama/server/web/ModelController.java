@@ -6,6 +6,7 @@ import com.drama.server.model.ModelSelector;
 import com.drama.server.model.ModelStrategy;
 import com.drama.server.model.entity.AppUser;
 import com.drama.server.security.AuthFilter;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -111,6 +112,26 @@ public class ModelController {
                                      @RequestParam String capability) {
         AuthFilter.requireRole(AppUser.Role.ADMIN);
         return router.probe(providerId, capability);
+    }
+
+    /**
+     * ★ 手动指定单个能力走哪个 provider（不看策略，不动其它能力）。
+     *
+     * <p>与 {@code /apply} 的分工：apply 是"按偏好给我挑一套"，本接口是"我知道要哪个，就改这一个"。
+     * 调试与验收时后者才是要用的——不想因为改一项把其余能力一起换掉。
+     */
+    @PostMapping("/override")
+    public Map<String, Object> override(@RequestParam String capability,
+                                        @RequestParam String providerId) {
+        AuthFilter.requireRole(AppUser.Role.ADMIN);
+        return router.manualOverride(capability, providerId);
+    }
+
+    /** 撤销单个能力的手动覆盖，退回启动态基线（不是清空全部，见 {@code /reset}）。 */
+    @DeleteMapping("/override")
+    public Map<String, Object> revokeOverride(@RequestParam String capability) {
+        AuthFilter.requireRole(AppUser.Role.ADMIN);
+        return router.revokeOverride(capability);
     }
 
     /** 供调试：单能力选型详情。 */

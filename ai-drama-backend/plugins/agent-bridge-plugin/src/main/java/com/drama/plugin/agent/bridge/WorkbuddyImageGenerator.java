@@ -2,6 +2,8 @@ package com.drama.plugin.agent.bridge;
 
 import com.drama.plugin.api.ImageGenerator;
 import com.drama.plugin.api.PluginContext;
+import com.drama.plugin.api.ProbeResult;
+import com.drama.plugin.api.Probeable;
 import com.drama.plugin.api.StageKey;
 import com.drama.plugin.api.dto.MediaAssetDto;
 import com.drama.plugin.api.dto.StageRequest;
@@ -23,7 +25,16 @@ import java.util.Map;
  * 但契约上它是列表——因为"一次交接换一批图"比"一次交接换一张图"少几十次人机往返。
  */
 @Extension
-public class WorkbuddyImageGenerator implements ImageGenerator {
+public class WorkbuddyImageGenerator implements ImageGenerator, Probeable {
+
+    /**
+     * 自检：探交接通道目录（inbox/outbox/archive）是否就绪可写。
+     * 外部应答方是否在线**无法**在此确认 —— 见 BridgeProbe 的说明。
+     */
+    @Override
+    public ProbeResult probe(PluginContext ctx) {
+        return BridgeProbe.check(ctx, "文生图（首帧）");
+    }
 
     @Override
     public String providerId() {

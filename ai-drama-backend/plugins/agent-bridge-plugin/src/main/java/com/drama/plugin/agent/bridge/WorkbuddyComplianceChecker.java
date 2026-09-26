@@ -2,6 +2,8 @@ package com.drama.plugin.agent.bridge;
 
 import com.drama.plugin.api.ComplianceChecker;
 import com.drama.plugin.api.PluginContext;
+import com.drama.plugin.api.ProbeResult;
+import com.drama.plugin.api.Probeable;
 import com.drama.plugin.api.StageKey;
 import com.drama.plugin.api.dto.StageRequest;
 import com.drama.plugin.api.dto.StageResult;
@@ -20,7 +22,16 @@ import java.util.Map;
  * 不存在"静默判过"的路径。
  */
 @Extension
-public class WorkbuddyComplianceChecker implements ComplianceChecker {
+public class WorkbuddyComplianceChecker implements ComplianceChecker, Probeable {
+
+    /**
+     * 自检：探交接通道目录（inbox/outbox/archive）是否就绪可写。
+     * 外部应答方是否在线**无法**在此确认 —— 见 BridgeProbe 的说明。
+     */
+    @Override
+    public ProbeResult probe(PluginContext ctx) {
+        return BridgeProbe.check(ctx, "合规检查");
+    }
 
     @Override
     public String providerId() {

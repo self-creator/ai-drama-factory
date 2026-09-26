@@ -1,7 +1,10 @@
 package com.drama.server.model;
 
 import com.drama.plugin.api.Capability;
+import com.drama.plugin.api.Probeable;
+import com.drama.plugin.api.ProbeResult;
 import com.drama.server.kernel.DramaKernel;
+import com.drama.server.pipeline.HostPluginContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -39,6 +42,14 @@ public class ModelRouter {
 
     @Value("${drama.model.provider:mock}")
     private String startupProvider;
+
+    /**
+     * 媒体根目录。自检时要用它构造 {@link HostPluginContext} ——
+     * provider 读配置只走 ctx 这一条通道，不给它 ctx 就等于自检时看不见配置
+     * （ffmpeg 路径、API key 全都读不到，自检会假失败）。
+     */
+    @Value("${drama.data-dir:./data}")
+    private String dataDir;
 
     /** 最近一次生效的策略与时间。 */
     private volatile ModelStrategy lastStrategy = ModelStrategy.BALANCED;
@@ -150,6 +161,96 @@ public class ModelRouter {
         return out;
     }
 
+    /**
+     * ★ 手动指定**某个能力**走哪个 provider（不看策略，不改其它能力）。
+     *
+     * <p>与 {@link #apply} 的分工：apply 回答"按成本/延迟的偏好，你能给我挑一套吗"，
+     * 本方法回答"我知道我要哪个，就改这一个"。调试与验收时后者才是要用的——
+     * 你想单独验证某条链路，不想因为一次 apply 把另外 6 个能力一起换掉。
+     *
+     * <p>两条硬要求：
+     * <ol>
+     *   <li><b>未注册的 provider 直接拒绝</b>，不写进覆盖表。写进去只会让内核在取用时
+     *       "按 order 兜底"——用户以为切到了 A，实际跑到 B，而接口全绿。</li>
+     *   <li><b>切到 mock 要显式警告</b>。用户手动切 mock 往往是手滑选错，
+     *       而这会把整条产线的真实产物换成模拟数据。警告放在 message 里，不吞。</li>
+     * </ol>
+     */
+    public Map<String, Object> manualOverride(String capabilityName, String providerId) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("capability", capabilityName);
+        out.put("providerId", providerId);
+
+        Capability cap = capabilityOf(capabilityName);
+        if (cap == null) {
+            out.put("ok", false);
+            out.put("message", "未知能力: " + capabilityName + "（可用：19 个能力简名，见 /api/models/current）");
+            return out;
+        }
+        if (providerId == null || providerId.isBlank()) {
+            out.put("ok", false);
+            out.put("message", "providerId 不能为空");
+            return out;
+        }
+        List<String> providers = kernel.providerIds(cap);
+        if (!providers.contains(providerId)) {
+            out.put("ok", false);
+            out.put("message", "能力「" + cap.displayName() + "」未注册 provider " + providerId
+                    + "（已注册：" + providers + "）。未注册的实现切过去也不会生效。");
+            out.put("registeredProviders", providers);
+            return out;
+        }
+
+        kernel.override(cap, providerId);
+        boolean mock = DramaKernel.isMock(providerId);
+        out.put("ok", true);
+        out.put("mock", mock);
+        out.put("capabilityName", cap.displayName());
+        out.put("message", "已把「" + cap.displayName() + "」切到 " + providerId
+                + (mock ? " —— 注意：mock 产出的是模拟数据，不是真实模型结果" : ""));
+        out.put("effectiveRoutes", current());
+        out.put("mockCapabilities", mockCoverage());
+        log.info("[model] 手动覆盖：{} → {}（mock={}）", capabilityName, providerId, mock);
+        return out;
+    }
+
+    /**
+     * 撤销**单个能力**的手动覆盖，退回它的启动态基线。
+     *
+     * <p>刻意与 {@link #reset} 区分：reset 是"全部不要了"，本方法是"只把这一项退回去"。
+     * 只做全量重置会让用户想改一项时被迫放弃其余所有手动配置。
+     *
+     * <p>没有覆盖时如实返回 {@code ok=false} 并说明"无需撤销"——
+     * 假装成功会让用户以为自己"已经退回去了"，而实际路由没动。
+     */
+    public Map<String, Object> revokeOverride(String capabilityName) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("capability", capabilityName);
+
+        Capability cap = capabilityOf(capabilityName);
+        if (cap == null) {
+            out.put("ok", false);
+            out.put("message", "未知能力: " + capabilityName);
+            return out;
+        }
+        String removed = kernel.revokeOverride(cap);
+        if (removed == null) {
+            out.put("ok", false);
+            out.put("message", "「" + cap.displayName() + "」当前没有手动覆盖，无需撤销"
+                    + "（当前生效者本就来自启动态基线）");
+            out.put("effectiveRoutes", current());
+            return out;
+        }
+        out.put("ok", true);
+        out.put("removed", removed);
+        out.put("active", kernel.activeProviderId(cap).orElse(null));
+        out.put("message", "已撤销「" + cap.displayName() + "」的手动覆盖（原为 " + removed + "），退回启动态基线");
+        out.put("effectiveRoutes", current());
+        out.put("mockCapabilities", mockCoverage());
+        log.info("[model] 撤销覆盖：{}（原 {}）", capabilityName, removed);
+        return out;
+    }
+
     /** 当前生效的选型与路由。 */
     public Map<String, Object> current() {
         List<Map<String, Object>> routes = new ArrayList<>();
@@ -234,13 +335,36 @@ public class ModelRouter {
         return out;
     }
 
-    /** 单能力连通性自检（真打一次最小请求）。 */
+    /**
+     * ★ 单能力连通性自检：**探你指定的那个 provider**。
+     *
+     * <p>这里修的是两个叠在一起的缺陷，它们共同把自检变成了橡皮图章：
+     *
+     * <ol>
+     *   <li><b>探错对象。</b> 原实现校验了入参 {@code providerId} 是否已注册，
+     *       却用 {@code kernel.activeProvider(cap)} 取实例 —— 那是**当前生效者**。
+     *       于是在"还没切过去"这个正常场景下（用户正是要先自检、再决定切不切），
+     *       它探的是 mock，却把结论记在 silflow 头上：点一下"测试"界面全绿，
+     *       真实情况一无所知。现改为按 providerId 精确取实例。</li>
+     *   <li><b>从不真探。</b> 原实现反射找无参 {@code probe()}，
+     *       而全仓库没有一个 provider 实现过它 ⇒ 永远走兜底分支，只回一句
+     *       "仅确认已注册可解析"。现改为走 {@link Probeable} 契约。</li>
+     * </ol>
+     *
+     * <p>返回里带 {@code evidence}，如实标明证据强度：{@code provider-probe}（真自检过）／
+     * {@code registration-only}（弱结论，只确认注册可解析）／{@code mock}（定义上恒可用）／
+     * {@code none}（压根没探成）。弱结论不冒充强结论，这是本项目的一贯纪律。
+     */
     public Map<String, Object> probe(String providerId, String capabilityName) {
         Map<String, Object> out = new LinkedHashMap<>();
+        out.put("providerId", providerId);
+        out.put("capability", capabilityName);
+
         Capability cap = capabilityOf(capabilityName);
         if (cap == null) {
             out.put("ok", false);
             out.put("message", "未知能力: " + capabilityName);
+            out.put("evidence", "none");
             return out;
         }
         List<String> providers = kernel.providerIds(cap);
@@ -248,32 +372,62 @@ public class ModelRouter {
             out.put("ok", false);
             out.put("message", "能力 " + capabilityName + " 未注册 provider " + providerId
                     + "（已注册：" + providers + "）");
+            out.put("evidence", "none");
             return out;
         }
-        // 真打一次最小请求：探的就是"能不能真调通"，而不是"注册了没有"
-        try {
-            Object instance = kernel.activeProvider(cap).orElseThrow();
-            Object probeResult = invokeProbe(instance);
+
+        // mock 不必探：它的"可用"是定义，不是事实
+        if (DramaKernel.isMock(providerId)) {
             out.put("ok", true);
-            out.put("providerId", providerId);
-            out.put("capability", capabilityName);
-            out.put("message", probeResult == null ? "连通性自检通过" : probeResult.toString());
-        } catch (Exception e) {
+            out.put("mock", true);
+            out.put("evidence", "mock");
+            out.put("message", "mock provider 恒可用（产出的仍是模拟数据，不代表真实链路已通）");
+            return out;
+        }
+
+        Object instance = kernel.providerInstance(cap, providerId).orElse(null);
+        if (instance == null) {
             out.put("ok", false);
-            out.put("providerId", providerId);
-            out.put("capability", capabilityName);
-            out.put("message", "自检失败: " + e.getMessage());
+            out.put("evidence", "none");
+            out.put("message", "provider " + providerId + " 未注册到能力 " + capabilityName);
+            return out;
+        }
+
+        ProbeResult pr = invokeProbe(instance, providerId);
+        boolean strong = instance instanceof Probeable;
+        out.put("ok", pr.ok());
+        out.put("mock", false);
+        out.put("message", pr.message());
+        if (pr.detail() != null) {
+            out.put("detail", pr.detail());
+        }
+        out.put("evidence", strong ? "provider-probe" : "registration-only");
+        out.put("probedProviderId", providerId);
+        if (!strong) {
+            out.put("weak", true);
         }
         return out;
     }
 
-    private Object invokeProbe(Object instance) {
+    /** 走 {@link Probeable} 契约；未实现者退回反射，并**如实标注为弱结论**。 */
+    private ProbeResult invokeProbe(Object instance, String providerId) {
+        if (instance instanceof Probeable p) {
+            try {
+                ProbeResult r = p.probe(new HostPluginContext(providerId, dataDir, null));
+                return r == null ? ProbeResult.fail("probe() 返回 null，视为未通过") : r;
+            } catch (Exception e) {
+                return ProbeResult.fail("probe() 抛异常: " + e.getClass().getSimpleName()
+                        + ": " + e.getMessage());
+            }
+        }
         try {
-            return instance.getClass().getMethod("probe").invoke(instance);
+            Object r = instance.getClass().getMethod("probe").invoke(instance);
+            return ProbeResult.ok("provider 未实现 Probeable，反射 probe() 返回：" + r);
         } catch (NoSuchMethodException e) {
-            return "provider 未实现 probe()，仅确认已注册可解析";
+            return ProbeResult.ok("provider 未实现 Probeable.probe()，仅确认已注册可解析");
         } catch (ReflectiveOperationException e) {
-            return "provider probe() 调用失败: " + e.getCause().getMessage();
+            return ProbeResult.fail("反射 probe() 调用失败: "
+                    + (e.getCause() == null ? e.getMessage() : e.getCause().getMessage()));
         }
     }
 

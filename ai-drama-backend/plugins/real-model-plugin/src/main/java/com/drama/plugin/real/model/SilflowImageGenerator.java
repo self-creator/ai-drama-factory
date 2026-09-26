@@ -2,6 +2,8 @@ package com.drama.plugin.real.model;
 
 import com.drama.plugin.api.ImageGenerator;
 import com.drama.plugin.api.PluginContext;
+import com.drama.plugin.api.ProbeResult;
+import com.drama.plugin.api.Probeable;
 import com.drama.plugin.api.StageKey;
 import com.drama.plugin.api.dto.MediaAssetDto;
 import com.drama.plugin.api.dto.StageRequest;
@@ -35,10 +37,20 @@ import java.util.Map;
  * 的注释就是这么规定的）。这一版之前它是个常量 —— 每个镜头都长得一样，而接口全绿。
  */
 @Extension
-public class SilflowImageGenerator implements ImageGenerator {
+public class SilflowImageGenerator implements ImageGenerator, Probeable {
 
     /** 默认模型；可由 {@code drama.model.silflow.image} 覆盖。 */
     private static final String DEFAULT_MODEL = "Kwai-Kolors/Kolors";
+
+    /**
+     * 自检：本 provider 走硅基流动 HTTP，只验证 key 与端点
+     * （限免模型单 token 调用，成本≈0），**不产生任何付费生成**。
+     */
+    @Override
+    public ProbeResult probe(PluginContext ctx) {
+        return SilflowProbe.check(ctx, "文生图（首帧）",
+                ctx.config("drama.model.silflow.image", "SILFLOW_IMAGE_MODEL", "Kwai-Kolors/Kolors"));
+    }
 
     @Override
     public String providerId() {

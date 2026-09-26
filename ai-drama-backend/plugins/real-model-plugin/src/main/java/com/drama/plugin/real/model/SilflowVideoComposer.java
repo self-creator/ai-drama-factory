@@ -1,11 +1,14 @@
 package com.drama.plugin.real.model;
 
 import com.drama.plugin.api.PluginContext;
+import com.drama.plugin.api.ProbeResult;
+import com.drama.plugin.api.Probeable;
 import com.drama.plugin.api.StageKey;
 import com.drama.plugin.api.VideoComposer;
 import com.drama.plugin.api.dto.MediaAssetDto;
 import com.drama.plugin.api.dto.StageRequest;
 import com.drama.plugin.api.dto.StageResult;
+import com.drama.plugin.api.util.FfmpegProbe;
 import org.pf4j.Extension;
 
 import java.io.BufferedReader;
@@ -50,7 +53,7 @@ import java.util.regex.Pattern;
  * </ol>
  */
 @Extension
-public class SilflowVideoComposer implements VideoComposer {
+public class SilflowVideoComposer implements VideoComposer, Probeable {
 
     /** 从 {@code ffmpeg -i} 的 stderr 里抠出 {@code Duration: HH:MM:SS.ss}。 */
     private static final Pattern DURATION =
@@ -59,6 +62,19 @@ public class SilflowVideoComposer implements VideoComposer {
     @Override
     public String providerId() {
         return "silflow";
+    }
+
+    /**
+     * 自检：成片合成**不调任何模型**，它只依赖本地 ffmpeg。
+     *
+     * <p>所以这里探的不是 API，而是 ffmpeg 与它那几个混音/拼接滤镜。
+     * 查滤镜是有必要的：同一条命令里的滤镜支持情况差异很大
+     * （如 {@code apad=whole_dur} 这个写法在本机 ffmpeg 上就不可用），
+     * 不在自检里暴露，就要等混流跑到一半才失败 —— 那时前面的图/视频/TTS 已经花过钱了。
+     */
+    @Override
+    public ProbeResult probe(PluginContext ctx) {
+        return FfmpegProbe.check(ctx, "成片混流（音轨叠加 + 拼接）", "amix", "apad", "concat");
     }
 
     @Override

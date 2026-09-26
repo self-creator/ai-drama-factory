@@ -1,6 +1,8 @@
 package com.drama.plugin.agent.bridge;
 
 import com.drama.plugin.api.PluginContext;
+import com.drama.plugin.api.ProbeResult;
+import com.drama.plugin.api.Probeable;
 import com.drama.plugin.api.TextOptimizer;
 import com.drama.plugin.api.dto.OptimizeRequest;
 import com.drama.plugin.api.dto.OptimizeResult;
@@ -21,7 +23,16 @@ import org.pf4j.Extension;
  * {@link OptimizeResult} 返回，是否采纳完全由用户在面板上决定。
  */
 @Extension
-public class WorkbuddyTextOptimizer implements TextOptimizer {
+public class WorkbuddyTextOptimizer implements TextOptimizer, Probeable {
+
+    /**
+     * 自检：探交接通道目录（inbox/outbox/archive）是否就绪可写。
+     * 外部应答方是否在线**无法**在此确认 —— 见 BridgeProbe 的说明。
+     */
+    @Override
+    public ProbeResult probe(PluginContext ctx) {
+        return BridgeProbe.check(ctx, "文本优化");
+    }
 
     @Override
     public String providerId() {

@@ -2,6 +2,8 @@ package com.drama.plugin.local.media;
 
 import com.drama.plugin.api.BgmProvider;
 import com.drama.plugin.api.PluginContext;
+import com.drama.plugin.api.ProbeResult;
+import com.drama.plugin.api.Probeable;
 import com.drama.plugin.api.StageKey;
 import com.drama.plugin.api.dto.MediaAssetDto;
 import com.drama.plugin.api.dto.StageRequest;
@@ -34,7 +36,7 @@ import java.util.Map;
  * 沿用"宁可明确没有，不要静默假的"语义：宿主会据此清掉残留 URI 并显示"无 BGM"。
  */
 @Extension
-public class LocalBgmProvider implements BgmProvider {
+public class LocalBgmProvider implements BgmProvider, Probeable {
 
     private static final org.slf4j.Logger log =
             org.slf4j.LoggerFactory.getLogger(LocalBgmProvider.class);
@@ -56,6 +58,21 @@ public class LocalBgmProvider implements BgmProvider {
     @Override
     public int order() {
         return 5;
+    }
+
+    /**
+     * 自检：BGM 只依赖 ffmpeg 的 {@code sine}（音源）与 {@code amix/Afade}（混音淡入淡出）。
+     *
+     * <p>被开关关掉时**不报 ok**：那不是"坏了"，但用户点测试就是想知道"这条路现在能不能走"，
+     * 回一个绿色的"可用"是骗人。所以如实说不通，并给出怎么恢复。
+     */
+    @Override
+    public ProbeResult probe(PluginContext ctx) {
+        if (!enabled(ctx)) {
+            return ProbeResult.fail("BGM 已被 drama.local.bgm.enabled=false 显式关闭，本档不会产出配乐",
+                    "删掉该配置或设为 true 即可恢复");
+        }
+        return LocalProbe.ffmpeg(ctx, "BGM 和弦垫合成", "sine", "amix", "afade");
     }
 
     @Override

@@ -2,6 +2,8 @@ package com.drama.plugin.agent.bridge;
 
 import com.drama.plugin.api.CharacterDesigner;
 import com.drama.plugin.api.PluginContext;
+import com.drama.plugin.api.ProbeResult;
+import com.drama.plugin.api.Probeable;
 import com.drama.plugin.api.StageKey;
 import com.drama.plugin.api.dto.StageRequest;
 import com.drama.plugin.api.dto.StageResult;
@@ -21,7 +23,16 @@ import java.util.Map;
  * 因此这里把该纪律直接写进提示词，并在校验里要求每个角色至少给 1 条参考提示词。
  */
 @Extension
-public class WorkbuddyCharacterDesigner implements CharacterDesigner {
+public class WorkbuddyCharacterDesigner implements CharacterDesigner, Probeable {
+
+    /**
+     * 自检：探交接通道目录（inbox/outbox/archive）是否就绪可写。
+     * 外部应答方是否在线**无法**在此确认 —— 见 BridgeProbe 的说明。
+     */
+    @Override
+    public ProbeResult probe(PluginContext ctx) {
+        return BridgeProbe.check(ctx, "角色设定");
+    }
 
     @Override
     public String providerId() {

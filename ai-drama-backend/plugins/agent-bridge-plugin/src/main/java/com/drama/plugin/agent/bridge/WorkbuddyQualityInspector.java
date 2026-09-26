@@ -1,6 +1,8 @@
 package com.drama.plugin.agent.bridge;
 
 import com.drama.plugin.api.PluginContext;
+import com.drama.plugin.api.ProbeResult;
+import com.drama.plugin.api.Probeable;
 import com.drama.plugin.api.QualityInspector;
 import com.drama.plugin.api.StageKey;
 import com.drama.plugin.api.dto.StageRequest;
@@ -21,10 +23,19 @@ import java.util.Map;
  * <p>判定仍以"打分 + 理由"的形式落库（{@code QualityDto}），前端面板在任何 provider 下都是同一形状。
  */
 @Extension
-public class WorkbuddyQualityInspector implements QualityInspector {
+public class WorkbuddyQualityInspector implements QualityInspector, Probeable {
 
     /** 低于这个分即判定不合格。 */
     private static final double PASS_LINE = 0.6;
+
+    /**
+     * 自检：探交接通道目录（inbox/outbox/archive）是否就绪可写。
+     * 外部应答方是否在线**无法**在此确认 —— 见 BridgeProbe 的说明。
+     */
+    @Override
+    public ProbeResult probe(PluginContext ctx) {
+        return BridgeProbe.check(ctx, "质量门禁");
+    }
 
     @Override
     public String providerId() {

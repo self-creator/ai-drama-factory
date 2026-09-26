@@ -42,3 +42,7 @@ ai-drama-frontend/*.timestamp-*.mjs
 .DS_Store
 Thumbs.db
 *.local
+
+# 临时运行目录（放探测脚本、推送日志、临时探针输出等），不属于源码
+# 锚定写法：只忽略仓库根的 .run/，各子工程内的 .run/ 由各自的 .gitignore 管
+/.run/

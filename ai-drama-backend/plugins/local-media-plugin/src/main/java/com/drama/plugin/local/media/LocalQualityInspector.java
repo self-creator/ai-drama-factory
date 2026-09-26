@@ -1,6 +1,8 @@
 package com.drama.plugin.local.media;
 
 import com.drama.plugin.api.PluginContext;
+import com.drama.plugin.api.ProbeResult;
+import com.drama.plugin.api.Probeable;
 import com.drama.plugin.api.QualityInspector;
 import com.drama.plugin.api.StageKey;
 import com.drama.plugin.api.dto.QualityDto;
@@ -41,7 +43,7 @@ import java.util.regex.Pattern;
  * 缺少产出的镜头如实判失败。
  */
 @Extension
-public class LocalQualityInspector implements QualityInspector {
+public class LocalQualityInspector implements QualityInspector, Probeable {
 
     private static final org.slf4j.Logger log =
             org.slf4j.LoggerFactory.getLogger(LocalQualityInspector.class);
@@ -80,6 +82,34 @@ public class LocalQualityInspector implements QualityInspector {
     @Override
     public int order() {
         return 5;
+    }
+
+    /**
+     * 自检：技术质检靠 ffmpeg 的 {@code blackdetect} / {@code silencedetect} 两个滤镜；
+     * 内容质检是**可选增强**，要视觉模型。
+     *
+     * <p>没开内容质检时仍然报 {@code ok}，但把"只做了技术质检"写进结论里。
+     * 这里不报失败是有意的：缺 key 只影响"画面是否符合分镜"这一层判断，
+     * 技术质检（黑帧/静音/时长/音轨）照常可用 —— 报失败会让人以为整条质检不能跑。
+     * 但也不能只回一句"可用"就完事，那会让人以为连图都看过了。
+     */
+    @Override
+    public ProbeResult probe(PluginContext ctx) {
+        ProbeResult base = LocalProbe.ffmpeg(ctx, "技术质检", "blackdetect", "silencedetect");
+        if (!base.ok()) {
+            return base;
+        }
+        VisionClient vl;
+        try {
+            vl = VisionClient.from(ctx, Ffmpeg.of(ctx));
+        } catch (RuntimeException e) {
+            vl = null;
+        }
+        boolean on = vlEnabled(ctx, vl) && vl != null;
+        String note = on
+                ? "内容质检已开（关键帧交给视觉模型看图）"
+                : "内容质检未开（未配 SILFLOW_API_KEY 或被 drama.local.quality.vl 关闭），仅做技术质检";
+        return ProbeResult.ok("技术质检就绪；" + note, base.detail());
     }
 
     @Override

@@ -1,6 +1,8 @@
 package com.drama.plugin.real.model;
 
 import com.drama.plugin.api.PluginContext;
+import com.drama.plugin.api.ProbeResult;
+import com.drama.plugin.api.Probeable;
 import com.drama.plugin.api.StageKey;
 import com.drama.plugin.api.StoryboardGenerator;
 import com.drama.plugin.api.dto.StageRequest;
@@ -22,7 +24,16 @@ import java.util.Map;
  * 而接口与状态都是绿的。所以 lines 为空时这里会显式补齐，并在 summary 里说明。
  */
 @Extension
-public class SilflowStoryboardGenerator implements StoryboardGenerator {
+public class SilflowStoryboardGenerator implements StoryboardGenerator, Probeable {
+
+    /**
+     * 自检：本 provider 走硅基流动 HTTP，只验证 key 与端点
+     * （限免模型单 token 调用，成本≈0），**不产生任何付费生成**。
+     */
+    @Override
+    public ProbeResult probe(PluginContext ctx) {
+        return SilflowProbe.llm(ctx, "分镜脚本");
+    }
 
     @Override
     public String providerId() {

@@ -2,6 +2,8 @@ package com.drama.plugin.real.model;
 
 import com.drama.plugin.api.ComplianceChecker;
 import com.drama.plugin.api.PluginContext;
+import com.drama.plugin.api.ProbeResult;
+import com.drama.plugin.api.Probeable;
 import com.drama.plugin.api.StageKey;
 import com.drama.plugin.api.dto.ComplianceDto;
 import com.drama.plugin.api.dto.StageRequest;
@@ -20,7 +22,16 @@ import java.util.Map;
  * 一个永远通过的合规检查等于没有检查，而它比"没有检查"更危险——因为它给了虚假的安心。
  */
 @Extension
-public class SilflowComplianceChecker implements ComplianceChecker {
+public class SilflowComplianceChecker implements ComplianceChecker, Probeable {
+
+    /**
+     * 自检：本 provider 走硅基流动 HTTP，只验证 key 与端点
+     * （限免模型单 token 调用，成本≈0），**不产生任何付费生成**。
+     */
+    @Override
+    public ProbeResult probe(PluginContext ctx) {
+        return SilflowProbe.llm(ctx, "合规检查");
+    }
 
     @Override
     public String providerId() {

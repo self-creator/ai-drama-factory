@@ -394,17 +394,34 @@ public class DramaKernel {
                 .toList();
     }
 
+    /**
+     * ★ 按 providerId **精确**取实例（不是"当前生效的那个"）。
+     *
+     * <p>为什么必须区分：{@link #activeProvider} 回答的是"实际会被用到的实现是谁"，
+     * 而自检要回答的是"**我要切过去的那个**实现能不能跑"。两者在"尚未切换"时必然不同——
+     * 用 activeProvider 去自检目标 provider，等于拿 mock 的结论给 silflow 背书，
+     * 是典型的假阳性。宿主的 probe 曾因此探错对象（见 ModelRouter#probe）。
+     *
+     * @return 该 provider 在本能力下的实例；未注册则 empty
+     */
+    public Optional<Object> providerInstance(Capability capability, String providerId) {
+        List<Registered> list = registry.get(capability);
+        if (list == null || providerId == null) {
+            return Optional.empty();
+        }
+        return list.stream()
+                .filter(r -> r.providerId().equals(providerId))
+                .map(Registered::instance)
+                .findFirst();
+    }
+
     // ------------------------------------------------------------------ 覆盖
 
     /** 智能选型落地：逐能力改路由，立即生效。 */
     public synchronized void override(Capability capability, String providerId) {
         overrides.put(capability, providerId);
         // 让依赖方重新评估（provider 集合未变，但"生效者"变了）
-        for (StageKey stage : StageKey.values()) {
-            if (catalog.requiredCapabilities(stage).contains(capability)) {
-                refreshUnitState("stage:" + stage.name(), catalog.requiredCapabilities(stage));
-            }
-        }
+        refreshDependents(capability);
     }
 
     public Map<Capability, String> overrides() {
@@ -429,6 +446,31 @@ public class DramaKernel {
             return;
         }
         baseline.put(capability, providerId);
+        refreshDependents(capability);
+    }
+
+    /**
+     * 撤销**单个能力**的手动覆盖，退回它的启动态基线。
+     *
+     * <p>与 {@link #resetToBaseline()} 的分工：全量重置会让用户想改一项时
+     * 被迫放弃其余所有配置。调试场景下"只退这一项"才是常用操作。
+     *
+     * @return 被撤销的 providerId；该能力本就没有覆盖时返回 {@code null}
+     *         （调用方须据此如实回报"无需撤销"，不能假装成功）
+     */
+    public synchronized String revokeOverride(Capability capability) {
+        String removed = overrides.remove(capability);
+        if (removed == null) {
+            return null;
+        }
+        refreshDependents(capability);
+        log.info("[kernel] 已撤销 {} 的覆盖（原 {}），退回启动态基线 {}",
+                capability.simpleName(), removed, baseline.get(capability));
+        return removed;
+    }
+
+    /** 覆盖/基线变更后，让依赖该能力的工序重新评估可用性。 */
+    private void refreshDependents(Capability capability) {
         for (StageKey stage : StageKey.values()) {
             if (catalog.requiredCapabilities(stage).contains(capability)) {
                 refreshUnitState("stage:" + stage.name(), catalog.requiredCapabilities(stage));

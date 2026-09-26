@@ -1,6 +1,8 @@
 package com.drama.plugin.local.media;
 
 import com.drama.plugin.api.PluginContext;
+import com.drama.plugin.api.ProbeResult;
+import com.drama.plugin.api.Probeable;
 import com.drama.plugin.api.StageKey;
 import com.drama.plugin.api.SubtitleGenerator;
 import com.drama.plugin.api.dto.MediaAssetDto;
@@ -41,7 +43,7 @@ import java.util.Map;
  * </ul>
  */
 @Extension
-public class LocalSubtitleGenerator implements SubtitleGenerator {
+public class LocalSubtitleGenerator implements SubtitleGenerator, Probeable {
 
     private static final org.slf4j.Logger log =
             org.slf4j.LoggerFactory.getLogger(LocalSubtitleGenerator.class);
@@ -63,6 +65,17 @@ public class LocalSubtitleGenerator implements SubtitleGenerator {
     @Override
     public int order() {
         return 5;
+    }
+
+    /**
+     * 自检：对轴只用到 ffmpeg 的**探测**能力（读配音的真实时长），不依赖任何滤镜。
+     *
+     * <p>刻意不查 {@code subtitles} 滤镜 —— 那是**把字幕烧进画面**用的，属于成片合成环节，
+     * 与本能力无关。在这里查它会把一个不相关组件的缺失报成本能力不可用（假失败）。
+     */
+    @Override
+    public ProbeResult probe(PluginContext ctx) {
+        return LocalProbe.ffmpeg(ctx, "字幕对轴（读配音实测时长）");
     }
 
     @Override

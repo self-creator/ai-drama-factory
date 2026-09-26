@@ -1,6 +1,8 @@
 package com.drama.plugin.agent.bridge;
 
 import com.drama.plugin.api.PluginContext;
+import com.drama.plugin.api.ProbeResult;
+import com.drama.plugin.api.Probeable;
 import com.drama.plugin.api.StageKey;
 import com.drama.plugin.api.StoryboardGenerator;
 import com.drama.plugin.api.dto.DramaSpec;
@@ -20,7 +22,16 @@ import java.util.Map;
  * 而是**每个 shot 都必须有可用的提示词**——空提示词会让 IMAGE/VIDEO 阶段拿到一句空话。
  */
 @Extension
-public class WorkbuddyStoryboardGenerator implements StoryboardGenerator {
+public class WorkbuddyStoryboardGenerator implements StoryboardGenerator, Probeable {
+
+    /**
+     * 自检：探交接通道目录（inbox/outbox/archive）是否就绪可写。
+     * 外部应答方是否在线**无法**在此确认 —— 见 BridgeProbe 的说明。
+     */
+    @Override
+    public ProbeResult probe(PluginContext ctx) {
+        return BridgeProbe.check(ctx, "分镜脚本");
+    }
 
     @Override
     public String providerId() {

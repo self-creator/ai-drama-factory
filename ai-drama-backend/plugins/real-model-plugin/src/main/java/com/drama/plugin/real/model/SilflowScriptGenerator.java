@@ -1,6 +1,8 @@
 package com.drama.plugin.real.model;
 
 import com.drama.plugin.api.PluginContext;
+import com.drama.plugin.api.ProbeResult;
+import com.drama.plugin.api.Probeable;
 import com.drama.plugin.api.ScriptGenerator;
 import com.drama.plugin.api.StageKey;
 import com.drama.plugin.api.dto.DramaSpec;
@@ -23,7 +25,16 @@ import java.util.Map;
  * 而这种"数量不对"的问题在人肉看产物之前是发现不了的（复盘 §2.1 的同类问题）。
  */
 @Extension
-public class SilflowScriptGenerator implements ScriptGenerator {
+public class SilflowScriptGenerator implements ScriptGenerator, Probeable {
+
+    /**
+     * 自检：本 provider 走硅基流动 HTTP，只验证 key 与端点
+     * （限免模型单 token 调用，成本≈0），**不产生任何付费生成**。
+     */
+    @Override
+    public ProbeResult probe(PluginContext ctx) {
+        return SilflowProbe.llm(ctx, "剧本生成");
+    }
 
     @Override
     public String providerId() {

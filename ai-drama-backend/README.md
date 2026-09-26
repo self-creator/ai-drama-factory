@@ -84,12 +84,35 @@ WorkBuddy 的 `estCostYuanPerCall` **一律留空**——折算一个猜出来�
 GET  /api/models/strategies   策略清单
 GET  /api/models/catalog      全量价格目录（按能力分组，含 cheapest / fastest）
 GET  /api/models/plan?strategy=COST_FIRST   生成方案（不落地，先看再决定）
-GET  /api/models/current      当前生效的选型与路由
+GET  /api/models/current      当前生效的选型与路由（含每个能力的候选 provider 与 override 标记）
 GET  /api/models/coverage     ★ 仍在用 mock 的能力清单 —— "为什么还有 mock 数据"的唯一权威答案
 POST /api/models/apply?strategy=…   （ADMIN）逐能力改内核路由，立即生效
 POST /api/models/reset              （ADMIN）取消选型，路由退回**启动态**
-POST /api/models/probe?providerId=&capability=  （ADMIN）★ 单能力连通性自检：真打一次最小请求
+POST /api/models/probe?providerId=&capability=  （ADMIN）★ 单能力连通性自检
+POST   /api/models/override?capability=&providerId= （ADMIN）★ 手动指定**单个**能力走哪个 provider
+DELETE /api/models/override?capability=             （ADMIN）撤销该项覆盖，退回启动态基线
 ```
+
+**管理后台 → 「模型配置」页签**是上面这套接口的操作界面：19 个能力逐行列出候选 provider
+（下拉切换）、当前生效者（mock 标红）、以及每题一次的「测试」按钮。`apply` 与 `override`
+的分工是——前者回答"按成本/延迟偏好，你能给我挑一套吗"，后者回答"我知道我要哪个，就改这一个"：
+调试验收时不想因为改一项把其余能力一起换掉。
+
+> ⚠ **这里的改动不落盘**：只作用于当前进程的内存路由，重启后端回到
+> `--drama.model.provider` 推导的启动态。要长期生效就改启动参数。
+
+关于 `probe` 的**证据强度**（`evidence` 字段），返回值如实分级，弱结论不冒充强结论：
+
+| evidence | 含义 |
+|---|---|
+| `provider-probe` | provider 实现了 `Probeable`，真自检过（外部平台验 key+端点；本地能力查 ffmpeg 与滤镜） |
+| `mock` | mock 的"可用"是定义，不是事实 —— 结论里明说"产物仍是模拟数据" |
+| `registration-only` | provider 未实现自检，仅确认已注册可解析（带 `weak=true`） |
+| `none` | 压根没探成（能力/provider 不存在） |
+
+自检的硬约束是**不花钱**：图生视频 2 元/段，绝不能在自检里跑。
+silflow 的做法是用限免文本模型发一次 `max_tokens=1` 的请求（成本≈0，几秒内返回），
+同时证明"端点可达 + key 被接受 + 能起推理"三件事；本地能力只查 ffmpeg 与滤镜。
 
 两个刻意的设计：
 
@@ -544,6 +567,36 @@ ffmpeg 每 0.5 秒输出一行进度，**写满 OS 管道缓冲区（约 64KB）
   **刻意不引 Jackson**：SPI 层是插件独立 classloader，第三方依赖版本打架的代价大于手写序列化。
 - **门禁**：`docs/verify-json-serialization.sh`（纯 JDK 26 项断言，不需要起服务）+
   `verify-manual-override.sh` 里新增的 `currentPayloadValid` / 文本叶子数 ≥ 8 / 无 `ScriptDto[` 残留 3 条。
+
+### 2.10 ★ "连通性自检"从来没连过：探错对象 + 从不真探
+
+用户提的诉求是"能不能把切换模型做到管理后台，这样我就能手动配模型然后测试"。
+查下去发现**测试这个动作本身是假的**，而且是两个缺陷叠在一起：
+
+- **缺陷一：探错对象。** `ModelRouter.probe(providerId, capability)` 校验了入参
+  `providerId` 是否已注册，却用 `kernel.activeProvider(cap)` 取实例 —— 那是**当前生效者**。
+  于是在"还没切过去、正想先自检再决定切不切"这个最正常的场景下，它探的是 mock，
+  却把"连通正常"记在 silflow 头上。用户点一下测试、界面全绿、真实情况一无所知。
+- **缺陷二：从不真探。** 它靠反射找无参 `probe()` 方法，而**全仓库没有一个 provider 实现过它**
+  （`grep` 结果为空），于是永远走兜底分支，只回一句"provider 未实现 probe()，仅确认已注册可解析"。
+  注册成功 ≠ 调得通 —— 这个道理本项目在 §2.1 写过一次，但自检自己又犯了一遍。
+
+**为什么躺着没被发现**：因为它返回 `ok=true` 且 HTTP 200，覆盖度门禁、端到端门禁都不看
+"这个自检到底探了什么"。**假阳性是最难自查的一类**——断言的对象错了，而断言本身通过了。
+
+- **修法**：
+  1. 内核新增 `providerInstance(capability, providerId)`，**按 id 精确取实例**（区别于
+     `activeProvider` 的"谁会被用到"）；
+  2. 新增 SPI `Probeable.probe(PluginContext)`（带 ctx 是因为 provider 无状态、配置只能从这条通道读），
+     并让 9 个 silflow provider、3 个 local-media、7 个 workbuddy 全部实现；
+  3. 结论里加 `evidence` 字段如实分级（`provider-probe`/`mock`/`registration-only`/`none`），
+     未实现 `Probeable` 的标 `weak=true`，**弱结论不冒充强结论**。
+- **自检的硬约束：不花钱。** 图生视频 2 元/段，自检里跑一次就是真金白银。
+  silflow 用**限免文本模型**发一次 `max_tokens=1` 请求（≈0 元、6 秒），一次证明三件事：
+  端点可达、key 被接受、能起推理。本地能力只查 ffmpeg 与滤镜存在性。
+- **门禁**：`docs/verify-model-override.sh`（21 项）。核心断言是**构造**
+  "当前生效者 ≠ 目标 provider" 的场景，断言两者结论必须不同 ——
+  若 probe 还在探 `activeProvider`，这条会立刻红。
 
 ## 三、体验层：用户看得见的问题
 
