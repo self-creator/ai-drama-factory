@@ -117,14 +117,17 @@ cat <<EOF
   日志   $LOG/backend.log
 
   真实模型（silflow 插件登记 9 项能力）
-    剧本/合规/角色/分镜/质检  Qwen/Qwen2.5-72B-Instruct（按 token 计，约 0.01 元/次）
+    剧本/合规/角色/分镜/优化     Qwen/Qwen3-8B（限免）等（按 token 计）
     文生图（首帧）            Kwai-Kolors/Kolors（限免 0 元/张）
     图生视频                  Wan-AI/Wan2.2-I2V-A14B（★ 2 元/段，max-shots=$MAX_SHOTS）
     配音合成                  FunAudioLLM/CosyVoice2-0.5B（≈0.0015 元/次）
     成片合成                  本地 ffmpeg（0 元）
 
-  仍是 mock（silflow 插件没实现这两个 SPI）
-    BGM 配乐 · 字幕生成 —— 看 /api/models/coverage
+  本地能力（不需要模型，也不需要 key，由 local-media 插件承担）
+    字幕生成   按 ffmpeg 实测配音时长对轴 → 真 SRT，并烧进成片
+    BGM 配乐   ffmpeg 合成三和弦垫 → 真 mp3
+    质量门禁   技术质检（黑帧/静音/时长/音轨/分辨率，ffmpeg 实测）
+              + 内容质检（Qwen/Qwen3-VL-32B-Instruct 看图）
 ============================================================
   按 Ctrl+C 停止
 EOF

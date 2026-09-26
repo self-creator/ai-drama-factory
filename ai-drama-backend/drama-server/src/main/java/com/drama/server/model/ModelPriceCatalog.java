@@ -8,9 +8,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 全量价格目录：三家平台 · 36 条。
+ * 全量价格目录：三家平台 + 一组本地能力 · 37 条。
  *
- * <p>三条纪律：
+ * <p>四条纪律：
  * <ol>
  *   <li><b>每条都必须带 sourceUrl</b>——"凭记忆写数字"是这类目录最容易烂掉的地方，
  *       验收脚本会校验"缺失 0 条"。</li>
@@ -21,6 +21,10 @@ import java.util.Map;
  *       silflow / volc-ark 走 HTTP 直连；WorkBuddy 没有第三方端点，走的是本项目的
  *       **Agent 交接通道**（{@code drama.agent-bridge} 插件，providerId 同为 {@code workbuddy}）——
  *       通道实现了哪个能力，哪个能力才算可调用。把不可调用的东西排进方案是骗人。</li>
+ *   <li><b>不调模型的活儿不记在模型平台名下。</b>字幕 / BGM / 技术质检的答案由**计算**得出，
+ *       实现是 {@code local-media} 插件（无需任何 key），所以它们单列在
+ *       {@link #loadLocalMedia()} 一节，providerId 就是 {@code local-media}——
+ *       而不是挂在某个模型平台里、让人去那儿找一个不存在的"本地能力"。</li>
  * </ol>
  */
 @Component
@@ -29,6 +33,8 @@ public class ModelPriceCatalog {
     private static final String SF_SRC = "https://cloud.siliconflow.cn/models";
     private static final String ARK_SRC = "https://www.volcengine.com/docs/82379/1099320";
     private static final String WB_SRC = "https://www.workbuddy.cn/docs/workbuddy/Pricing";
+    /** 本地能力的"出处"不是价格页而是干活的那个工具；口径是纯算力、无 API 计费。 */
+    private static final String LOCAL_SRC = "https://ffmpeg.org/ffmpeg-filters.html";
 
     private final List<ModelPrice> all = new ArrayList<>();
     /** 按能力维护列表顺序便于阅读；查询时再分组。 */
@@ -38,6 +44,7 @@ public class ModelPriceCatalog {
         loadSilFlow();
         loadVolcArk();
         loadWorkBuddy();
+        loadLocalMedia();
         all.forEach(p -> byCapability
                 .computeIfAbsent(p.capability(), k -> new ArrayList<>())
                 .add(p));
@@ -94,21 +101,56 @@ public class ModelPriceCatalog {
                 "0.05 元/千字符", "本项目单段配音约 30 字符 ≈ 0.0015 元/次，比方舟便宜 10 倍",
                 0.0015, 4, false, true, SF_SRC);
 
-        // ---- 质检（文本类，按镜头描述打分） ----
+        // ---- 质检（★ silflow 没有质检实现，这里只登记价格，directCallable=false） ----
+        // 这一行原来是 directCallable=true，等于承诺"硅基流动能跑质检"。但 real-model-plugin 里
+        // 根本没有 QualityInspector 的实现，选它必然失败——这正是"质量门禁一直没被优化"被掩盖的地方：
+        // 目录上看着有得选，实际那条路是断的。有价格的照样登记（成本对比要算得清），
+        // 但必须标成不可调用，选型时会被 selectableFor 过滤掉。
         add(p, n, "QualityInspector", "Qwen/Qwen3-8B", "Qwen3-8B",
-                "0 元/百万 token", "限免模型，逐镜头打分典型用量（约 0.8k token/次）折算 0 元",
-                0.0, 2, true, true, SF_SRC);
+                "0 元/百万 token", "限免文本模型，只能按镜头文字描述打分（看不见画面）；"
+                        + "silflow 插件未实现质检能力 ⇒ 不可调用。真正可用的是 local-media（本地技术质检）"
+                        + "与 workbuddy（交接通道）；要「看图」，用 local-media 配 Qwen3-VL",
+                0.0, 2, true, false, SF_SRC);
 
-        // ---- 字幕（本地生成，无 API 成本） ----
-        add(p, n, "SubtitleGenerator", "local/srt", "本地 SRT 生成",
-                "0 元", "本地按实测配音时长累加时间轴，不产生 API 成本",
-                0.0, 1, true, true, SF_SRC);
-        add(p, n, "BgmProvider", "local/music-lib", "本地曲库",
-                "0 元", "从本地曲库挑同情绪曲目，不产生 API 成本",
-                0.0, 1, true, true, SF_SRC);
+        // ---- 合成（走本地 ffmpeg，无 API 成本） ----
         add(p, n, "VideoComposer", "local/ffmpeg", "ffmpeg 本地合成",
                 "0 元", "ffmpeg 本地合成，只消耗算力不消耗 API 额度",
                 0.0, 30, true, true, SF_SRC);
+    }
+
+    // ------------------------------------------------------------------ 本地能力
+
+    /**
+     * 本地能力（providerId = {@code local-media}，实现在 {@code plugins/local-media-plugin}）。
+     *
+     * <p>★ 这三条原先**挂在 silflow 名下**，modelId 却写着 {@code local/srt} / {@code local/music-lib}
+     * —— 等于宣称"硅基流动提供本地 SRT 生成"，而硅基流动 98 个模型里音乐类**是 0 个**。
+     * 这条错误的归类比 WorkBuddy 那 9 条更隐蔽：它不会让目录看起来缺东西，只会让
+     * "按平台挑模型"的人去硅基流动找一个根本不存在的本地能力。
+     *
+     * <p>拆出来的理由和"字幕/BGM/质检不该用模型"是同一个：
+     * <ul>
+     *   <li>字幕 —— 时间轴是**测量**（ffmpeg 量实测配音时长），不是生成；</li>
+     *   <li>BGM —— 模型目录里这一类**不存在**，只能本地合成或本地曲库；</li>
+     *   <li>质检 —— 技术质检（黑帧/静音/时长/音轨/分辨率）是纯测量，本地比模型准；
+     *       只有内容质检才需要视觉模型，那部分**另配**（silflow 的 Qwen3-VL）。</li>
+     * </ul>
+     *
+     * <p>{@code directCallable} 记 true：插件真的实现了这三道，且不需要任何 key。
+     */
+    private void loadLocalMedia() {
+        String p = "local-media";
+        String n = "本地能力（不调用模型）";
+
+        add(p, n, "SubtitleGenerator", "local/srt", "本地 SRT 生成",
+                "0 元", "本地按 ffmpeg 实测的配音时长 × 各句字数占比分摊时间轴，按标点折行；不产生 API 成本",
+                0.0, 1, true, true, LOCAL_SRC);
+        add(p, n, "BgmProvider", "local/music-lib", "本地音频合成",
+                "0 元", "ffmpeg 按情绪合成三和弦垫（sine + amix + 淡入淡出）；不产生 API 成本",
+                0.0, 2, true, true, LOCAL_SRC);
+        add(p, n, "QualityInspector", "local/ffmpeg-probe", "本地技术质检（ffmpeg 探测）",
+                "0 元", "黑帧 / 静音 / 时长 / 音轨 / 分辨率逐镜实测；内容质检另配视觉模型（如 Qwen3-VL）",
+                0.0, 5, true, true, LOCAL_SRC);
     }
 
     // ------------------------------------------------------------------ 火山方舟

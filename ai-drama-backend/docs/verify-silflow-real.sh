@@ -9,8 +9,10 @@
 #   ③ **视频是真 mp4**：>500KB + 有视频流 + 时长 > 0（2 元/段，必须是真产物）。
 #   ④ **成片有音轨**：ffmpeg 探成片，必须同时有 video 与 audio 流。
 #      没有音轨的成片就是"接口全绿但产物是错的"，这道门专门抓它。
-#   另：**缺口如实披露** —— BGM / 字幕 必须仍标着 mock-media（silflow 插件没实现这两个 SPI），
-#      不许被伪装成 silflow 产出。
+#   另：**本地能力就位** —— BGM / 字幕 / 质检 必须由 local-media 插件承担。这三道本来就不该用模型：
+#      字幕是时间轴测量（ffmpeg 量得准，模型只会按字数猜）、BGM 是资产缺口
+#      （silflow 98 个模型里音乐类为 0）、质检一半是纯测量。它们既不是 mock（有真产物），
+#      也不是 silflow（完全不调模型），所以这里期望的恰好是 local-media。
 #
 # 用法（服务需已按真实档在跑）：
 #   bash docs/start-silflow.sh              # 起服务（另开终端，MAX_SHOTS 控制成本）
@@ -72,13 +74,13 @@ check_route VideoGenerator silflow
 check_route TtsEngine silflow
 check_route VideoComposer silflow
 
-hdr "2) 缺口如实披露（silflow 插件没实现这两个 SPI）"
-check_route BgmProvider mock-media
-check_route SubtitleGenerator mock-media
-# 质检：real-model 插件**没有**登记 QualityInspector（它只登记了 9 项），所以真实档下
-# 质检必然回落 mock-media。这不是"没配好"，是插件缺实现 —— 必须如实报出来，
-# 而不是假装质检也走了真实模型。
-check_route QualityInspector mock-media
+hdr "2) 本地能力就位（这三道不需要模型，由 local-media 插件承担）"
+check_route BgmProvider local-media
+check_route SubtitleGenerator local-media
+# 质检刻意拆成两层：技术质检（黑帧/静音/时长/音轨/分辨率）是纯**测量**，本地 ffmpeg
+# 比任何模型都准也便宜；只有内容质检（画面是否符合分镜意图）才需要视觉模型（Qwen3-VL）。
+# 两层都在 local-media 里，所以这里期望的是 local-media，而不是回落 mock。
+check_route QualityInspector local-media
 
 hdr "3) 建 1 集 1 场项目并整轮跑完"
 if [ -n "${REUSE_PROJECT:-}" ]; then

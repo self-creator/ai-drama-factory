@@ -29,7 +29,8 @@
 ├── ai-drama-backend/        后端
 │   ├── drama-server/          Spring Boot 宿主：REST API / 流水线编排 / 计费域
 │   ├── drama-plugin-api/      插件 SPI（19 个能力接口）
-│   ├── plugins/               8 个插件：mock 三件套 + 真实模型 + 火山方舟 + 市场数据源 + WorkBuddy 交接
+│   ├── plugins/               9 个插件：mock 三件套 + 硅基流动 + 本地能力（BGM/字幕/技术质检）
+│   │                                       + 火山方舟 + 市场数据源 + WorkBuddy 交接
 │   └── docs/                  验证脚本矩阵 + 演示环境说明
 └── ai-drama-frontend/       前端 Vue 3 单页应用（15 个页面）
 ```

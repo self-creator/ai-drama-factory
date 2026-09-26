@@ -6,9 +6,13 @@
 #   ① **路由真的落地**：--drama.model.provider=workbuddy 必须把 7 项能力切到 workbuddy。
 #      这条曾经是空转的——PluginRegistry 在插件装载**之前**就调了 switchModelLayer，
 #      那时内核注册表还是空的 ⇒ routed 恒为 0，日志里那句"N 项能力路由生效"永远不打印。
-#   ② **缺口是显式的**：WorkBuddy 没有视频/TTS 模型，那 5 道工序必须**留在 mock**，
+#   ② **缺口是显式的**：WorkBuddy 没有视频/TTS 模型，那三道工序必须**留在 mock**，
 #      且 /api/models/coverage 要如实报出来。**绝不能静默顶到 silflow**——
 #      没配 key 的 provider 一调用就 401，比"还在用 mock"糟得多。
+#      （plugins/ 是全量装载的：silflow 的 jar 在 workbuddy 档下同样在场，
+#        所以"谁算可用"必须服从 --drama.model.available-providers，见内核 refreshBaseline。）
+#   ②' **本地能力就位**：BGM / 字幕由 local-media 插件承担（这两道本来就不该用模型，
+#      也不需要任何 key），所以它们**不是缺口、不许是 mock**。
 #   ③ **端到端真的通**：建 1 集 1 场项目 → 启动 → 夹具应答 → 跑到 COMPLETED，
 #      且首帧图是**真实文件**（>100KB + PNG 魔数），不是 180 字节占位。
 #
@@ -66,8 +70,8 @@ for CAP in ScriptGenerator ComplianceChecker CharacterDesigner StoryboardGenerat
 done
 
 # ------------------------------------------------------------------ 2. 缺口显式
-hdr "2. 缺口不被静默顶替（这 5 道 WorkBuddy 没有模型）"
-for CAP in VideoGenerator TtsEngine BgmProvider SubtitleGenerator VideoComposer; do
+hdr "2. 缺口不被静默顶替（这 3 道 WorkBuddy 没有模型，且本档没配 silflow key）"
+for CAP in VideoGenerator TtsEngine VideoComposer; do
   A=$(echo "$CUR" | J "(next((r['active'] for r in (d.get('routes') or d.get('effectiveRoutes')) if r['capability']=='$CAP'), None))")
   case "$A" in
     mock-media) ok "$CAP → mock-media（如实留在 mock）" ;;
@@ -76,13 +80,31 @@ for CAP in VideoGenerator TtsEngine BgmProvider SubtitleGenerator VideoComposer;
   esac
 done
 
+# 本地能力：BGM / 字幕**不该**是 mock —— 它们是本地计算（不需要任何 key），
+# 由 local-media 插件承担。落回 mock 说明本地实现没被装载或 baseline 又被 mock 占住了。
+hdr "2') 本地能力就位（BGM / 字幕不需要模型，必须由 local-media 承担）"
+for CAP in BgmProvider SubtitleGenerator; do
+  A=$(echo "$CUR" | J "(next((r['active'] for r in (d.get('routes') or d.get('effectiveRoutes')) if r['capability']=='$CAP'), None))")
+  case "$A" in
+    local-media) ok "$CAP → local-media（本地真产物，非 mock）" ;;
+    mock-media) bad "$CAP → mock-media（本地插件没装载，或 baseline 又被 mock 占住）" ;;
+    *) bad "$CAP → $A（期望 local-media）" ;;
+  esac
+done
+
 COV=$(CURL "$API/models/coverage" -H "$AUTH")
 MC=$(echo "$COV" | J "d.get('mockCount')")
-[ "$MC" = "6" ] && ok "coverage：仍用 mock 的能力 = 6/19（5 道工序 + 分发平台）" \
-  || bad "coverage：mockCount = $MC（期望 6）"
+# 4 = 视频生成 + TTS + 成片合成（WorkBuddy 无模型、本档无 silflow key）+ 分发平台（无真实插件）。
+# BGM / 字幕**不在**其中：它们已由 local-media 交付真产物。
+[ "$MC" = "4" ] && ok "coverage：仍用 mock 的能力 = 4/19（3 道工序 + 分发平台）" \
+  || bad "coverage：mockCount = $MC（期望 4）"
 for CAP in VideoGenerator TtsEngine; do
   echo "$COV" | grep -q "\"$CAP\"" && ok "coverage 明确列出 $CAP 仍在 mock" \
     || bad "coverage 没列出 $CAP —— 缺口披露不完整"
+done
+for CAP in BgmProvider SubtitleGenerator; do
+  echo "$COV" | grep -q "\"$CAP\"" && bad "coverage 把 $CAP 列为 mock —— 本地实现被当成了缺口" \
+    || ok "coverage 未把 $CAP 列为 mock（本地能力已交付真产物）"
 done
 
 # ------------------------------------------------------------------ 3. 价格目录

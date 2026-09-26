@@ -62,6 +62,11 @@ public class BgmStageHandler implements StageHandler {
             return StageResult.of(providerId, "无可用曲库（明确返回 null，未产出配乐）", "{}");
         }
 
+        // ★ 写入前先作废旧资产。否则每次 retry 都会**新增**一条 BGM 记录，
+        //   资产表里并排躺着多条 AUDIO_BGM，"当前配乐到底是哪一个"就没有唯一答案
+        //   （实测重跑一次后资产表里就有两条 bgm-*.mp3）。
+        //   这与 SubtitleStageHandler 的做法保持一致。
+        assetWriter.supersede(ctx.projectId(), null, MediaAsset.TYPE_AUDIO_BGM);
         assetWriter.write(ctx.projectId(), null, null, providerId, r.assets());
         return new StageResult(providerId, r.summary(), r.payloadJson(), r.assets(), r.estimated());
     }

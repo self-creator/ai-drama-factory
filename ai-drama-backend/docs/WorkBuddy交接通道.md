@@ -16,12 +16,16 @@
 | 3 | 角色设定 CHARACTER | `CharacterDesigner` | `deepseek-v4.1-flash` | ✅ |
 | 4 | 分镜脚本 STORYBOARD | `StoryboardGenerator` | `deepseek-v4.1-flash` | ✅ |
 | 5 | 文生图（首帧）IMAGE | `ImageGenerator` | `hunyuan-image-alpha` / `-edit` | ✅ |
-| 6 | 图生视频 VIDEO | `VideoGenerator` | —— **WorkBuddy 目录里没有任何视频模型** | ❌ 留 mock |
+| 6 | 图生视频 VIDEO | `VideoGenerator` | —— **WorkBuddy 目录里没有任何视频模型** | ❌ 本档留 mock（缺口） |
 | 7 | 质量门禁 QUALITY | `QualityInspector` | `deepseek-v4.1-flash` | ✅ |
-| 8 | 配音合成 TTS | `TtsEngine` | —— **没有 TTS 模型** | ❌ 留 mock |
-| 9 | BGM 配乐 BGM | `BgmProvider` | —— **没有音乐模型** | ❌ 留 mock |
-| 10 | 字幕生成 SUBTITLE | `SubtitleGenerator` | —— **没有字幕模型** | ❌ 留 mock |
-| 11 | 成片合成 COMPOSE | `VideoComposer` | —— **没有视频合成模型** | ❌ 留 mock |
+| 8 | 配音合成 TTS | `TtsEngine` | —— **没有 TTS 模型** | ❌ 本档留 mock（缺口） |
+| 9 | BGM 配乐 BGM | `BgmProvider` | 不需要模型 —— **本地 `local-media`**（ffmpeg 合成） | ➖ 本地真产物 |
+| 10 | 字幕生成 SUBTITLE | `SubtitleGenerator` | 不需要模型 —— **本地 `local-media`**（实测对轴） | ➖ 本地真产物 |
+| 11 | 成片合成 COMPOSE | `VideoComposer` | —— **没有视频合成模型** | ❌ 本档留 mock（缺口） |
+
+> 第 9 / 10 道**本来就不该用模型**：BGM 在模型目录里这一类根本不存在（硅基流动 98 个模型音乐类为 0），
+> 字幕是**测量**（ffmpeg 量实测配音时长）而不是生成。这两道由 `local-media` 插件交付真产物，
+> 所以既不是 mock，也不该被记成"缺口"。落在 `mock-media` 反而说明本地实现没装载。
 
 工序外还有 8 个能力，其中与 WorkBuddy 相关的 1 个：
 

@@ -19,7 +19,7 @@ Java 21 + Spring Boot 3.3 + **PF4J 插件容器 + Cordis 响应式内核** + 事
 │  │ DramaKernel：能力＝响应式 coeffect（provider 撤走→drain）│ │
 │  └───────────────────────────────────────────────────────┘  │
 │  PluginRegistry（PF4J JarPluginManager）                    │
-│      └── ./plugins/*.jar 热插拔（8 个插件）                  │
+│      └── ./plugins/*.jar 热插拔（9 个插件）                  │
 └─────────────────────┬──────────────────────────────────────┘
                       │ 只依赖 drama-plugin-api SPI
    ┌──────────┬───────┴────────┬───────────────┬─────────────┐
@@ -27,6 +27,8 @@ Java 21 + Spring Boot 3.3 + **PF4J 插件容器 + Cordis 响应式内核** + 事
  (剧本/角色/  (图/视频/TTS/ (分发/分析/翻译/   (硅基流动：   (火山方舟：
   分镜)        合成)        平台文案)          真实生产)     文本/图/视频)
                                               + market-source-plugin（市场看盘数据源）
+                                              + local-media-plugin（本地：BGM/字幕/技术质检）
+                                              + agent-bridge-plugin（WorkBuddy 交接通道）
 ```
 
 - **插件化**：所有 AI 能力（编剧、合规、角色、分镜、文生图、图生视频、TTS、配乐、字幕、合成）都是插件。
@@ -53,16 +55,16 @@ Java 21 + Spring Boot 3.3 + **PF4J 插件容器 + Cordis 响应式内核** + 事
 它的模型调用走客户端 SDK + 同源校验、官方也禁止自建 BFF 转调，所以 `agent-bridge` 插件
 把"要模型做的事"落成 `inbox/<callId>.req.json`，阻塞等 `outbox/<callId>.res.json` 由智能体产出回写。
 能拿到 6 个能力（剧本/合规/角色/分镜/首帧图/质检）+ 文本优化，共 **7 项路由**；
-WorkBuddy 目录里**没有任何视频 / TTS / 音乐模型** —— 那 5 道工序的补法是**交给硅基流动**：
-其中 3 道（图生视频 / 配音 / 成片合成）已实测跑通，2 道（BGM / 字幕）仍必然留 mock，
-详见下文「[硅基流动到底能补哪些工序](#硅基流动到底能补哪些工序实测结论)」。
+WorkBuddy 目录里**没有任何视频 / TTS / 音乐模型** —— 剩下几道的补法是：视频/TTS/合成**交给硅基流动**
+（已实测跑通），而 **BGM / 字幕 / 技术质检根本不该用模型**，由本地 `local-media` 插件承担
+（真 mp3 / 真 SRT / ffmpeg 实测质检，不需要任何 key）。详见下文「[硅基流动到底能补哪些工序](#硅基流动到底能补哪些工序实测结论)」。
 盘点与最简测试方案见 [`docs/WorkBuddy交接通道.md`](docs/WorkBuddy交接通道.md)。
 
 > 因此 `directCallable` 的含义是「**这个 provider 真的能被调到**」，不是「有没有 URL」——
 > 通道实现了哪个能力，哪个能力才算可调用。把不可调用的东西排进方案是骗人。
 
 **为什么需要"折算"**：三家的单位根本不可比（`元/个` vs `元/百万 token` vs `倍率`）。
-`ModelPriceCatalog`（三家 · 36 条 · 缺失 `sourceUrl` 0 条）把每条价格折算成一个标量
+`ModelPriceCatalog`（三家平台 + 一组本地能力 · 37 条 · 缺失 `sourceUrl` 0 条）把每条价格折算成一个标量
 `estCostYuanPerCall`（一次调用约多少钱，按本项目典型用量），
 **只有它参与排序**；官方原样单价保留在 `priceYuan` 字段做溯源，且**每条都带 `sourceUrl`**（不接受"凭记忆写数字"）。
 WorkBuddy 的 `estCostYuanPerCall` **一律留空**——折算一个猜出来的数字比不折算更糟。
@@ -186,7 +188,7 @@ bash docs/verify-workbuddy-bridge.sh                            # 33 项门禁
 mvn clean package -DskipTests
 
 # 插件 jar **由构建自动拷到 drama-server/plugins/**：
-# 8 个插件 pom 各带一个 maven-resources-plugin:copy-resources（phase=package，
+# 9 个插件 pom 各带一个 maven-resources-plugin:copy-resources（phase=package，
 # outputDirectory 指到 drama-server/plugins，<overwrite>true</overwrite> 必须显式写——
 # 默认 false 正是"改了插件代码完全没生效"那个坑）。
 # 它只拷 ${finalName}.jar，所以 shading 产生的 original-*.jar 不会混进去。
@@ -235,19 +237,25 @@ bash docs/verify-regression-sweep.sh # 零成本：以 provider=mock 串跑 7 �
 
 WorkBuddy 交接通道本身**没有视频 / TTS / 音乐模型**，接上硅基流动后真实档的覆盖矩阵如下（2026-09-26 实测）：
 
-| 工序 | 能力 SPI | 硅基流动模型 | 结论 |
+| 工序 | 能力 SPI | 由谁承担 | 结论 |
 |---|---|---|---|
-| 文生图（首帧） | `ImageGenerator` | `Kwai-Kolors/Kolors`（限免 **0 元/张**） | ✅ 真 PNG |
-| 图生视频 | `VideoGenerator` | `Wan-AI/Wan2.2-I2V-A14B`（**2 元/段**，按段计） | ✅ 真 mp4 |
-| 配音合成 | `TtsEngine` | `FunAudioLLM/CosyVoice2-0.5B`（≈0.0015 元/次） | ✅ 真 mp3 |
-| 成片合成 | `VideoComposer` | 本地 ffmpeg（0 元） | ✅ 真成片（含音轨） |
-| 剧本 / 合规 / 角色 / 分镜 / 文本优化 | 文本四件套 + `TextOptimizer` | `Qwen/Qwen2.5-72B-Instruct`（≈0.01 元/次） | ✅ |
-| **BGM 配乐** | `BgmProvider` | **硅基流动没有音乐模型** | ❌ 必然留 mock |
-| **字幕生成** | `SubtitleGenerator` | 可本地生成，但插件未实现 | ❌ 留 mock |
-| **质量门禁** | `QualityInspector` | real-model 插件未登记该能力（它只登记 9 项） | ❌ 回落 mock |
+| 文生图（首帧） | `ImageGenerator` | silflow `Kwai-Kolors/Kolors`（限免 **0 元/张**） | ✅ 真 PNG |
+| 图生视频 | `VideoGenerator` | silflow `Wan-AI/Wan2.2-I2V-A14B`（**2 元/段**，按段计） | ✅ 真 mp4 |
+| 配音合成 | `TtsEngine` | silflow `FunAudioLLM/CosyVoice2-0.5B`（≈0.0015 元/次） | ✅ 真 mp3 |
+| 成片合成 | `VideoComposer` | silflow 路由 + 本地 ffmpeg（0 元） | ✅ 真成片（含音轨） |
+| 剧本 / 合规 / 角色 / 分镜 / 文本优化 | 文本四件套 + `TextOptimizer` | silflow `Qwen/Qwen3-8B`（限免）等 | ✅ |
+| **BGM 配乐** | `BgmProvider` | **本地 `local-media`**：ffmpeg 合成三和弦垫 | ✅ 真 mp3（**不该用模型**：silflow 98 个模型里音乐类为 **0**） |
+| **字幕生成** | `SubtitleGenerator` | **本地 `local-media`**：按 ffmpeg 实测配音时长对轴 | ✅ 真 SRT（**是测量不是生成**，模型只会按字数猜） |
+| **质量门禁** | `QualityInspector` | **本地 `local-media`** 技术质检 + silflow `Qwen3-VL-32B` 内容质检 | ✅ 逐镜实测（黑帧/静音/时长/音轨/分辨率）+ 看图判定 |
 
-> 「接口全绿」≠「没有 mock」。真实档下这三项仍由 `mock-media` 提供，门禁脚本会**断言它们必须是 mock**，
-> 不许被伪装成 silflow 产出；`/api/models/coverage` 与启动日志的覆盖度告警都会如实报出来。
+> 「接口全绿」≠「没有 mock」。`local-media` 产出的是**真产物**（真 SRT / 真 mp3 / 真探测结论），
+> 所以它**不算 mock 覆盖**——providerId 刻意不叫 `mock-*`，内核按名字判定（`DramaKernel.isMock`）。
+> 真实档下 `mockCount = 0`；WorkBuddy 档下仍为 `mock-media` 的是 WorkBuddy 无模型、且本档没配
+> silflow key 的那几道（图生视频 / 配音 / 成片合成）+ 分发平台。
+>
+> ⚠️ **`plugins/` 是全量装载的**：插件在场 ≠ 本档位配了它的 key。所以「谁算可用」必须服从
+> `--drama.model.available-providers`；否则 WorkBuddy 档会把缺口静默路由到 silflow（一调就 401）。
+> 本地能力（providerId 以 `local` 开头）不依赖外部平台与密钥，因此不受白名单约束。
 
 ### 一键脚本（带成本闸门）
 
@@ -577,6 +585,9 @@ ffmpeg 每 0.5 秒输出一行进度，**写满 OS 管道缓冲区（约 64KB）
 | 合规检查 LLM 调用失败 | **抛异常**——把"未完成检查"当成"检查通过"是合规场景最危险的行为 |
 | 方舟图片/视频产物不是真媒体 | **抛异常**，不做"下下来就当成功了" |
 | 无 BGM 曲库 | 返回 `null` 并清掉残留 URI —— **宁可明确"没有"，不要静默"假的"** |
+| 本地 BGM 合成失败（`local-media`） | **抛异常**，不静默跳过——一段没混进去的配乐会以"接口全绿"的形态漏过去 |
+| 本地字幕探不到配音时长（`local-media`） | 退回分镜 `durationSec` 累计，并在摘要里**显式标注"估算"**（不是假装实测） |
+| 本地质检遇到镜头没有产出 | **如实判该镜不合格**，不因为它缺席就少算一个镜头（mock 曾报"6 个镜头全通过"，而分镜只有 3 个） |
 
 ## 五、回归门禁
 

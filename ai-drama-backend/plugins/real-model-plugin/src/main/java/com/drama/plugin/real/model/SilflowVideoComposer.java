@@ -16,8 +16,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -422,18 +424,45 @@ public class SilflowVideoComposer implements VideoComposer {
         if (root == null || !Files.isDirectory(root)) {
             return List.of();
         }
-        List<Path> out = new ArrayList<>();
+        // ★ 必须按"逻辑产物"分组、每组只取最新：retry 之后新旧文件会同时留在盘上，
+        //   全拾回来就会出现"1 视频段 + **2 配音** + 1 BGM"——两段配音时长不同（10.37s / 10.58s），
+        //   混进同一条音轨就是两个人同时说话。实测撞上过。
+        Map<String, Path> newest = new LinkedHashMap<>();
         try (java.util.stream.Stream<Path> walk = Files.walk(root, 4)) {
             walk.filter(Files::isRegularFile)
                     // 用路径含 projectId 来界定"本项目"，避免把别的项目产物混进来
                     .filter(p -> p.toString().replace('\\', '/').contains(projectId))
                     .filter(p -> matchesAsset(p, assetType))
-                    .sorted()
-                    .forEach(out::add);
+                    .forEach(p -> keepNewest(newest, p));
         } catch (IOException e) {
             throw new IllegalStateException("扫描媒体目录失败（" + root + "）: " + e.getMessage(), e);
         }
-        return out;
+        return new ArrayList<>(newest.values());
+    }
+
+    /**
+     * 同一逻辑产物的多份文件只保留最新的一份。
+     *
+     * <p>分组键 = 去掉末尾时间戳后缀的基名：{@code voice-1790390089236.mp3} → {@code voice}，
+     * 而 {@code video-e1s1-shot1-1790387428901.mp4} → {@code video-e1s1-shot1}。
+     * 镜头标识被保留，所以多镜头仍然各自取到自己的最新产物，不会互相覆盖。
+     */
+    private static void keepNewest(Map<String, Path> newest, Path p) {
+        String name = p.getFileName().toString();
+        int dot = name.lastIndexOf('.');
+        String group = (dot > 0 ? name.substring(0, dot) : name).replaceAll("-\\d{6,}$", "");
+        Path cur = newest.get(group);
+        if (cur == null) {
+            newest.put(group, p);
+            return;
+        }
+        try {
+            if (Files.getLastModifiedTime(p).compareTo(Files.getLastModifiedTime(cur)) > 0) {
+                newest.put(group, p);
+            }
+        } catch (IOException e) {
+            newest.put(group, p);
+        }
     }
 
     /**

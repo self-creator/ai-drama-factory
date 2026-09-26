@@ -7,10 +7,13 @@
 # 与 docs/start-demo.sh 的差别只有两处启动参数，但意义很大：
 #   --drama.model.provider=workbuddy
 #       把 agent-bridge 插件登记的能力（7 项）切到 workbuddy。
-#       剩下 5 道工序（图生视频 / 配音 / BGM / 字幕 / 成片合成）**WorkBuddy 没有对应模型**，
+#       剩下 3 道工序（图生视频 / 配音 / 成片合成）**WorkBuddy 没有对应模型**，
 #       会如实留在 mock-media —— 这正是 /api/models/coverage 要报出来的缺口。
+#       BGM / 字幕不在此列：它们由 local-media 插件本地产出（真 mp3 / 真 SRT，不需要 key）。
 #   --drama.model.available-providers=workbuddy
-#       智能选型的白名单。只放 workbuddy：没配 key 的平台被选出来比"没得选"更糟。
+#       可用平台白名单。只放 workbuddy：plugins/ 是全量装载的，不设白名单时
+#       内核会把上面那 3 道静默路由到 silflow（本档位**没配 silflow key**，一调就 401）。
+#       本地能力（providerId 以 local 开头）不受白名单约束——它们不依赖任何外部平台。
 #
 # 起来以后，**不需要**另开进程"喂"模型——工序会在交接目录里挂起请求，等人/智能体产出：
 #   node docs/agent-bridge.mjs pending        看当前挂起了什么
@@ -109,8 +112,10 @@ cat <<EOF
 
   生效路由（7 项走 WorkBuddy 交接）
     剧本生成 · 合规检查 · 角色设定 · 分镜脚本 · 文生图 · 质量门禁 · 文本优化
-  仍然 mock（WorkBuddy 没有对应模型，缺口如实披露）
-    图生视频 · 配音合成 · BGM 配乐 · 字幕生成 · 成片合成
+  本地能力（不需要模型，也不需要 key）
+    BGM 配乐 · 字幕生成 —— local-media 插件（真 mp3 / 真 SRT）
+  仍然 mock（WorkBuddy 没有对应模型，且本档没配 silflow key，缺口如实披露）
+    图生视频 · 配音合成 · 成片合成 · 分发平台
     看 /api/models/coverage
 
   交接目录   drama-server/work/agent-bridge/{inbox,outbox,archive}

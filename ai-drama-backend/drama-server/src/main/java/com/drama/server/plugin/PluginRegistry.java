@@ -56,6 +56,27 @@ public class PluginRegistry {
     @Value("${drama.model.provider:mock}")
     private String startupProvider;
 
+    @Value("${drama.model.available-providers:mock}")
+    private String availableProvidersRaw;
+
+    /** 本档位"真的可用"的平台白名单（与 ModelRouter 同一份配置，语义一致）。 */
+    private List<String> availableProviderIds() {
+        if (availableProvidersRaw == null || availableProvidersRaw.isBlank()) {
+            return List.of();
+        }
+        List<String> out = new ArrayList<>();
+        for (String s : availableProvidersRaw.split(",")) {
+            if (!s.isBlank()) {
+                out.add(s.trim());
+            }
+        }
+        if (startupProvider != null && !startupProvider.isBlank()
+                && out.stream().noneMatch(p -> p.equalsIgnoreCase(startupProvider))) {
+            out.add(startupProvider);
+        }
+        return out;
+    }
+
     @Value("${drama.data-dir:./data}")
     private String dataDir;
 
@@ -86,6 +107,10 @@ public class PluginRegistry {
         this.pluginManager = new DefaultPluginManager(dir);
         pluginManager.loadPlugins();
 
+        // ★ 白名单必须在**任何插件登记之前**交给内核：内核用它算 baseline，
+        //   而 baseline 是在 register() 里逐次重算的。plugins/ 是全量装载的，
+        //   不设白名单，WorkBuddy 档下未被它实现的能力会被静默路由到 silflow（本档没配 key）。
+        kernel.markAvailableProviders(availableProviderIds());
         kernel.markStartupProvider(startupProvider);
 
         for (PluginWrapper wrapper : pluginManager.getPlugins()) {

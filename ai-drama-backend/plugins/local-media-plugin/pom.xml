@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.drama</groupId>
+        <artifactId>ai-drama-backend</artifactId>
+        <version>1.0.0</version>
+        <relativePath>../../pom.xml</relativePath>
+    </parent>
+
+    <artifactId>local-media-plugin</artifactId>
+    <packaging>jar</packaging>
+    <name>local-media-plugin</name>
+    <description>本地能力 provider：字幕对轴 / BGM 合成 / 质量门禁（零 API 成本，只依赖本地 ffmpeg）</description>
+
+    <dependencies>
+        <!--
+          provided 是刻意的：SPI 与 PF4J 由宿主 classloader 提供，
+          打进插件 jar 会造成同一接口被两个 classloader 加载 ⇒ instanceof 判定失败。
+        -->
+        <dependency>
+            <groupId>com.drama</groupId>
+            <artifactId>drama-plugin-api</artifactId>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.pf4j</groupId>
+            <artifactId>pf4j</artifactId>
+            <scope>provided</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <finalName>local-media-plugin</finalName>
+
+        <!--
+          打包即把本插件 jar 部署到宿主的 drama.plugins-dir（../../drama-server/plugins）。
+          手工拷贝的后果见 real-model-plugin/pom.xml 里那段注释：
+          改了代码但宿主 plugins/ 里仍是旧包 ⇒ 表现为"代码改了却完全没生效"，极难排查。
+        -->
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-resources-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>deploy-plugin-jar-to-host</id>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>copy-resources</goal>
+                        </goals>
+                        <configuration>
+                            <outputDirectory>${project.basedir}/../../drama-server/plugins</outputDirectory>
+                            <overwrite>true</overwrite>
+                            <resources>
+                                <resource>
+                                    <directory>${project.build.directory}</directory>
+                                    <includes>
+                                        <include>${project.build.finalName}.jar</include>
+                                    </includes>
+                                    <filtering>false</filtering>
+                                </resource>
+                            </resources>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+</project>

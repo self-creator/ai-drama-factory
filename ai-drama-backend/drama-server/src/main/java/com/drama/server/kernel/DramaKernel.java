@@ -168,10 +168,8 @@ public class DramaKernel {
             }
         }
 
-        // 启动 provider 的登记形成 baseline 路由
-        if (isStartupProvider(providerId)) {
-            baseline.putIfAbsent(capability, providerId);
-        }
+        // baseline 路由：登记后重算（"非 mock 优先"，详见 refreshBaseline 的注释）
+        refreshBaseline(capability);
 
         log.debug("[kernel] 登记能力 {}:{}（order={}）", capability.simpleName(), providerId, reg.order());
         return Disposables.of(() -> unregister(capability, reg));
@@ -183,10 +181,80 @@ public class DramaKernel {
             list.remove(reg);
             if (list.isEmpty()) {
                 registry.remove(capability);
-                baseline.remove(capability);
             }
+            // 被撤掉的可能正是 baseline 指着的那个，必须重算 ——
+            // 否则 baseline 会指着一个已不存在的 provider，activeProvider 静默按 order 兜底
+            refreshBaseline(capability);
         }
         log.debug("[kernel] 撤销能力 {}:{}", capability.simpleName(), reg.providerId());
+    }
+
+    /**
+     * 重算某个能力的 baseline 路由。
+     *
+     * <p>★ 这里修的是一个会让"真实实现在场却不生效"的缺陷。原先 baseline 是先占先得：
+     *
+     * <pre>
+     *   if (isStartupProvider(providerId)) baseline.putIfAbsent(capability, providerId);
+     * </pre>
+     *
+     * 而 {@code isStartupProvider} 恒对 mock 为真、对非 mock 的新 provider（如 {@code local-media}）
+     * 为假 ⇒ 只要 mock 插件先把某个能力登记上，baseline 就被它**永久占住**，
+     * {@link #activeProvider} 永远返回 mock 实例。表现是"插件登记成功、日志正常、接口全绿，
+     * 产物却是假数据"——正是本项目最贵的一类事故（复盘 §2.1）。
+     *
+     * <p>★ 但"非 mock 一律优先"是**过度修正**，会踩出第二种事故：{@code plugins/} 里的 jar
+     * 是**全量装载**的（没有按档位过滤）。在 {@code --drama.model.available-providers=workbuddy}
+     * 下起服务时，silflow 插件同样会被装载，于是 WorkBuddy 没有实现的那几道（视频生成 / TTS /
+     * 成片合成）会被静默路由到**一个本档位根本没有配 key 的平台**——接口全绿，跑到一半 401。
+     * 所以"谁算真实可用"必须服从同一个白名单，而不是"只要不叫 mock 就算数"。
+     *
+     * <p>优先级（先命中先赢）：
+     * <ol>
+     *   <li><b>启动 provider</b>——{@code --drama.model.provider=X} 的显式意图；</li>
+     *   <li><b>白名单里的非 mock</b>（{@code --drama.model.available-providers}，order 最小者）；</li>
+     *   <li><b>本地免密能力</b>（providerId 以 {@code local} 开头，如 {@code local-media}）——
+     *       它们不依赖任何外部平台与密钥，任何档位下都真的能跑，所以不受白名单约束；</li>
+     *   <li><b>mock</b>——白名单里没有可用实现时的兜底（demo 档就靠它）；</li>
+     *   <li>兜底：剩下任意非 mock（best effort，最少让它有得跑）。</li>
+     * </ol>
+     */
+    private void refreshBaseline(Capability capability) {
+        List<Registered> list = registry.get(capability);
+        if (list == null || list.isEmpty()) {
+            baseline.remove(capability);
+            return;
+        }
+        Registered picked = list.stream()
+                .filter(r -> same(r.providerId(), startupProvider))
+                .findFirst()
+                .orElseGet(() -> pick(list, r -> !isMock(r.providerId()) && inWhitelist(r.providerId()))
+                        .orElseGet(() -> pick(list, r -> isLocal(r.providerId()))
+                                .orElseGet(() -> pick(list, r -> isMock(r.providerId()))
+                                        .orElse(null))));
+        if (picked == null) {
+            baseline.remove(capability);
+            return;
+        }
+        baseline.put(capability, picked.providerId());
+    }
+
+    private java.util.Optional<Registered> pick(List<Registered> list,
+                                                java.util.function.Predicate<Registered> filter) {
+        return list.stream().filter(filter).min(Comparator.comparingInt(Registered::order));
+    }
+
+    private static boolean same(String a, String b) {
+        return a != null && b != null && a.equalsIgnoreCase(b);
+    }
+
+    /** 本地免密能力：不依赖外部平台与 key，任何档位都真能跑（约定与 {@link #isMock} 同源）。 */
+    private static boolean isLocal(String providerId) {
+        return providerId != null && providerId.toLowerCase().startsWith("local");
+    }
+
+    private boolean inWhitelist(String providerId) {
+        return availableProviders.stream().anyMatch(p -> p.equalsIgnoreCase(providerId));
     }
 
     // ------------------------------------------------------------------ 查询
@@ -386,13 +454,22 @@ public class DramaKernel {
         return Map.copyOf(baseline);
     }
 
-    /** 某个 provider 是否属于"启动 provider"（baseline 认定用）。 */
-    private boolean isStartupProvider(String providerId) {
-        return providerId != null && (isMock(providerId) || startupProvider != null
-                && providerId.equalsIgnoreCase(startupProvider));
-    }
-
     private String startupProvider;
+
+    /**
+     * 可用平台白名单快照（来自 {@code --drama.model.available-providers}）。
+     *
+     * <p>内核需要它是因为 {@code plugins/} 是全量装载的：插件在场 ≠ 这个档位配了它的 key。
+     * 没有白名单，baseline 会把能力路由到一个装得到、调不通的平台上去。
+     */
+    private volatile java.util.Set<String> availableProviders = java.util.Set.of();
+
+    /** 由 PluginRegistry 在装载插件**之前**告知"本档位有哪些平台真的可用"。 */
+    public void markAvailableProviders(java.util.Collection<String> providerIds) {
+        this.availableProviders = providerIds == null
+                ? java.util.Set.of()
+                : java.util.Set.copyOf(providerIds);
+    }
 
     /** 由 PluginRegistry 在装载完成后告知"启动 provider"。 */
     public void markStartupProvider(String providerId) {
