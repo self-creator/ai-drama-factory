@@ -9,6 +9,14 @@ public interface BillingSubscriptionRepository extends JpaRepository<BillingSubs
 
     List<BillingSubscription> findByOwnerIdAndOwnerType(String ownerId, String ownerType);
 
+    /**
+     * 该 owner 的订阅行，最近的排前面。
+     *
+     * <p>用于"原地复用同一行"：没有 ACTIVE 行（刚取消 / 历史遗留只有 CANCELLED）时，
+     * 拿最近那一行改写，而不是再插一行新的。
+     */
+    List<BillingSubscription> findByOwnerIdAndOwnerTypeOrderByCreatedAtDesc(String ownerId, String ownerType);
+
     List<BillingSubscription> findByOwnerIdAndOwnerTypeAndStatus(String ownerId, String ownerType, String status);
 
     /** 看板"生效订阅数"：只数 ACTIVE。 */

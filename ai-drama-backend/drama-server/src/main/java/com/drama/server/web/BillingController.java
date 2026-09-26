@@ -35,6 +35,7 @@ import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -93,35 +94,52 @@ public class BillingController {
         return out;
     }
 
-    /** 我的订阅。 */
+    /**
+     * 我的订阅。
+     *
+     * <p>一个 owner 只维护**一行**订阅（见 {@link #subscribe}）：切换套餐是原地改写，
+     * 不再"旧行置 CANCELLED + 插一行新的"。所以这里直接返回**当前订阅**，
+     * 最多一条 —— 历史遗留的多行不会再撑长「我的订阅」表格。
+     *
+     * <p>没有 ACTIVE 时（刚取消过）退回最近一行，让用户还能看到自己刚取消的那条，
+     * 而不是一张空表。
+     */
     @GetMapping("/subscriptions")
     public List<Map<String, Object>> subscriptions() {
         String userId = CurrentUser.requireId();
         List<Map<String, Object>> out = new ArrayList<>();
-        for (BillingSubscription s : subRepo.findByOwnerIdAndOwnerType(
-                userId, BillingSubscription.OwnerType.USER.name())) {
-            out.add(subView(s));
+        BillingSubscription cur = currentSubscription(userId);
+        if (cur != null) {
+            out.add(subView(cur));
         }
         return out;
     }
 
     /**
-     * 订阅套餐。**首赠积分按「每用户 × 每套餐只发一次」幂等**。
+     * 订阅套餐。**首赠积分按「每用户 × 每套餐只发一次」幂等**，**订阅行按 owner 原地复用**。
      *
-     * <p>修复的漏洞：原实现对每次调用都无条件 {@code grant(...)}，于是
+     * <p>修复的漏洞之一：原实现对每次调用都无条件 {@code grant(...)}，于是
      * 「订阅免费版 → 再订阅免费版 → …」可以无限刷积分（实测每点一次 +300）。
      * 更糟的是它走的是 {@code ADMIN_GRANT} 流水，账面上看不出这是套餐赠送。
      *
+     * <p>收敛的另一个问题：老实现每次切换都"把旧订阅置 CANCELLED + 插一行新的"，
+     * 于是 {@code billing_subscription} 随切换次数线性增长（admin 一个人堆了 19 行），
+     * 「我的订阅」表格越点越长。现在**原地改写同一行**：
+     * actives 为空时取该 owner 最近的一行来复用，一行都没有才新建。
+     * 切换痕迹记在 {@code previousPlanCode / switchCount / lastSwitchedAt} 上。
+     *
      * <p>现在的规则：
      * <ol>
-     *   <li>所选套餐就是当前生效套餐 → 不新建订阅、不赠送，直接返回；</li>
-     *   <li>换成别的套餐 → 老订阅置 CANCELLED，新订阅 ACTIVE；</li>
+     *   <li>所选套餐就是当前生效套餐 → 不改订阅行、不赠送，直接返回；</li>
+     *   <li>换成别的套餐 → **就地改写**该行（planCode / startedAt / expiresAt），不新增行；</li>
      *   <li>赠送积分只在该套餐**首次**订阅时发放；取消后再订阅、来回切换都不再发。</li>
      * </ol>
      *
      * <p>判重依据是账本里有没有该套餐的 {@code PLAN_GRANT} 流水（见
-     * {@link CreditService#findPlanGrant}）。整段方法在一个事务里，并先对用户行加
-     * 悲观写锁，避免并发双击两个请求都读到"没领过"而双双发放。
+     * {@link CreditService#findPlanGrant}），**不是订阅表的行或标志位** —— 这正是
+     * 订阅行可以安全复用/收敛的前提：积分幂等与订阅行的增减完全解耦。
+     * 整段方法在一个事务里，并先对用户行加悲观写锁，避免并发双击两个请求
+     * 都读到"没领过"而双双发放。
      */
     @PostMapping("/subscriptions")
     @Transactional
@@ -165,21 +183,55 @@ public class BillingController {
         var claimed = creditService.findPlanGrant(userId, plan.getCode(), plan.getName());
         boolean grantAllowed = claimed.isEmpty();
 
-        // ③ 替换现有 ACTIVE 订阅（不叠加，保证"当前套餐"唯一）
-        for (BillingSubscription old : actives) {
-            old.setStatus(BillingSubscription.Status.CANCELLED.name());
-            old.setCancelled(true);
-            old.setCancelledAt(Instant.now());
-            subRepo.save(old);
+        // ③ ★ 原地复用同一行（不再"取消旧行 + 插新行"，否则行数随切换次数线性增长）。
+        //    优先复用 ACTIVE 行；一条 ACTIVE 都没有（刚取消过 / 只剩历史行）时，
+        //    取最近创建的那一行来改写；真正一行都没有才新建。
+        Instant now = Instant.now();
+        // 历史遗留可能留下多条 ACTIVE（老实现每切一次留一行）。按"最新优先"排序，
+        // 让**复用的到底是哪一行**变成确定且可预期的（此时另外几条下面会被收敛掉）。
+        actives.sort(Comparator.comparing(BillingSubscription::getCreatedAt,
+                Comparator.nullsFirst(Comparator.naturalOrder())).reversed());
+        BillingSubscription sub = actives.isEmpty()
+                ? subRepo.findByOwnerIdAndOwnerTypeOrderByCreatedAtDesc(
+                        userId, BillingSubscription.OwnerType.USER.name())
+                    .stream().findFirst().orElse(null)
+                : actives.get(0);
+        boolean created = sub == null;
+        int superseded = 0;
+        if (created) {
+            sub = new BillingSubscription();
+            sub.setOwnerId(userId);
+            sub.setOwnerType(BillingSubscription.OwnerType.USER.name());
+            sub.setSwitchCount(0);
+        } else {
+            // 多余的 ACTIVE 一并收敛，恢复"一个 owner 只有一个生效套餐"
+            String subId = sub.getId();
+            for (BillingSubscription extra : actives) {
+                if (extra.getId().equals(subId)) {
+                    continue;
+                }
+                extra.setStatus(BillingSubscription.Status.CANCELLED.name());
+                extra.setCancelled(true);
+                extra.setCancelledAt(now);
+                subRepo.save(extra);
+                superseded++;
+            }
+            // 取消后重订**同一个** code 不算"切换"，免得把重复提交记成切换次数
+            if (!plan.getCode().equals(sub.getPlanCode())) {
+                sub.setPreviousPlanCode(sub.getPlanCode());
+                sub.setSwitchCount(intOf(sub.getSwitchCount()) + 1);
+                sub.setLastSwitchedAt(now);
+            }
         }
-
-        BillingSubscription sub = new BillingSubscription();
-        sub.setOwnerId(userId);
-        sub.setOwnerType(BillingSubscription.OwnerType.USER.name());
         sub.setPlanCode(plan.getCode());
         sub.setStatus(BillingSubscription.Status.ACTIVE.name());
-        sub.setStartedAt(Instant.now());
-        sub.setExpiresAt(Instant.now().plus(cycleDays(plan.getCycle()), java.time.temporal.ChronoUnit.DAYS));
+        sub.setCancelled(false);
+        sub.setCancelledAt(null);
+        sub.setStartedAt(now);
+        sub.setExpiresAt(now.plus(cycleDays(plan.getCycle()), java.time.temporal.ChronoUnit.DAYS));
+        if (sub.getSwitchCount() == null) {
+            sub.setSwitchCount(0);
+        }
         subRepo.save(sub);
 
         // ④ 只有首次订阅该套餐才发积分，且必须落 PLAN_GRANT 流水（不能直接改余额）
@@ -208,9 +260,21 @@ public class BillingController {
                 out.put("grantedAmount", t.getAmount());
             });
         }
-        if (!actives.isEmpty()) {
-            out.put("replaced", actives.size());
-            out.put("replaceNote", "原订阅已置为 CANCELLED（不叠加，保证唯一生效套餐）");
+        // 订阅行是原地复用的：行数恒定，不会随切换次数增长
+        out.put("reusedRow", !created);
+        out.put("subscriptionCreated", created);
+        if (!created) {
+            out.put("replaced", 1);
+            out.put("replaceNote", "已就地改写当前订阅行（不新增行，一个 owner 只留一条订阅记录）");
+        }
+        if (superseded > 0) {
+            out.put("superseded", superseded);
+            out.put("supersededNote", "顺带收敛了 " + superseded + " 条历史遗留的重复生效订阅");
+        }
+        out.put("switchCount", intOf(sub.getSwitchCount()));
+        if (sub.getPreviousPlanCode() != null) {
+            out.put("previousPlanCode", sub.getPreviousPlanCode());
+            out.put("lastSwitchedAt", sub.getLastSwitchedAt());
         }
         return out;
     }
@@ -554,6 +618,30 @@ public class BillingController {
         return m;
     }
 
+    /**
+     * 该 owner 的"当前订阅行"。
+     *
+     * <p>ACTIVE 优先；没有 ACTIVE 就退回最近创建的一行（可能是刚被取消的那条，
+     * 也可能只是历史遗留）。一个 owner 只该有一行，但历史数据里可能有多行，
+     * 这里统一按"只认最新/生效的那条"来读，避免把陈年 CANCELLED 行当当前订阅。
+     */
+    private BillingSubscription currentSubscription(String userId) {
+        List<BillingSubscription> actives = subRepo.findByOwnerIdAndOwnerTypeAndStatus(
+                userId, BillingSubscription.OwnerType.USER.name(),
+                BillingSubscription.Status.ACTIVE.name());
+        if (!actives.isEmpty()) {
+            return actives.get(0);
+        }
+        return subRepo.findByOwnerIdAndOwnerTypeOrderByCreatedAtDesc(
+                        userId, BillingSubscription.OwnerType.USER.name())
+                .stream().findFirst().orElse(null);
+    }
+
+    /** 老数据里 {@code switch_count} 可能是 NULL（列是后加的），统一当 0 读。 */
+    private static int intOf(Integer v) {
+        return v == null ? 0 : v;
+    }
+
     private Map<String, Object> subView(BillingSubscription s) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", s.getId());
@@ -564,6 +652,10 @@ public class BillingController {
         m.put("startedAt", s.getStartedAt());
         m.put("expiresAt", s.getExpiresAt());
         m.put("cancelled", s.isCancelled());
+        // 切换痕迹：订阅行是原地复用的，这三项是对"不再保留历史行"的补偿
+        m.put("previousPlanCode", s.getPreviousPlanCode());
+        m.put("switchCount", intOf(s.getSwitchCount()));
+        m.put("lastSwitchedAt", s.getLastSwitchedAt());
         if (s.getExpiresAt() != null && s.getExpiresAt().isBefore(Instant.now())
                 && BillingSubscription.Status.ACTIVE.name().equals(s.getStatus())) {
             m.put("expired", true);

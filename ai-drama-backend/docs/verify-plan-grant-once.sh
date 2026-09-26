@@ -5,11 +5,12 @@
 # 修的漏洞：POST /api/subscriptions 原来每次调用都无条件发一个月套餐积分，
 #   于是「订阅免费版 → 再订阅免费版 → …」可以无限刷（实测 +300/次）。
 #
-# 本脚本用**全新注册用户**验证四条不变量：
+# 本脚本用**全新注册用户**验证五条不变量：
 #   ① 新用户账本立刻平衡（注册赠送也走流水，不能绕过账本）
 #   ② 首次订阅某套餐 → 正常发放
 #   ③ 重复/取消后重订同一套餐 → 0 发放，余额一动不动
 #   ④ 切换套餐 → 订阅切换成功；该套餐首赠只发一次
+#   ⑤ 订阅行**不随切换增长**（一个 owner 只留一行，就地改写）
 #
 # 用法： bash docs/verify-plan-grant-once.sh          # 直打 8080（服务需已在跑）
 # 退出码：0 = 全绿
@@ -30,6 +31,16 @@ bad() { echo "  [FAIL] $1"; FAIL=$((FAIL+1)); }
 hdr() { echo; echo "=== $1 ==="; }
 
 J() { python -c "import sys,json;d=json.load(sys.stdin);print($1)"; }
+
+# 该测试账号在 billing_subscription 里的行数。
+# 一个 owner 只该有 1 行：切换套餐是"就地改写"，不是"旧行置 CANCELLED + 插新行"。
+# 老实现下这个数字会随切换次数线性增长（本脚本第 7 节跑完会到 9 行，demo 里 admin 曾堆到 19 行）。
+sub_rows() {
+  PGPASSWORD='Pg735415@dsoft' "$PSQL" -h 127.0.0.1 -U postgres -d ai_drama -q -t -A -c \
+    "SELECT count(*) FROM ${SCHEMA}.billing_subscription
+      WHERE owner_id = (SELECT id FROM ${SCHEMA}.app_user WHERE username='$U');" 2>/dev/null \
+    | tr -d '[:space:]'
+}
 
 U="grantgate$(date +%s)"
 PW="gate123456"
@@ -112,7 +123,10 @@ REPL=$(echo "$R4" | J "d.get('replaced')")
 B4=$(CURL "$API/credits" -H "$AUTH" | J "d['balance']")
 [ "$G4" = "5000" ] && [ "$B4" = "$((B3 + 5000))" ] \
   && ok "专业版首赠发放（+5000，余额 $B4）" || bad "专业版首赠异常：+$G4（余额 $B3 -> $B4，期望 +5000）"
-[ "$REPL" = "1" ] && ok "原订阅被替换（replaced=1，不叠加）" || bad "原订阅未被替换：replaced=$REPL"
+[ "$REPL" = "1" ] && ok "原订阅被就地替换（replaced=1，不叠加、不新增行）" || bad "原订阅未被替换：replaced=$REPL"
+ROWS6=$(sub_rows)
+[ "$ROWS6" = "1" ] && ok "切换套餐未新增订阅行（表里仍只有 1 行）" \
+  || bad "切换后订阅行数 = $ROWS6（期望 1）——又在新增行了"
 
 R5=$(CURL -X POST "$API/subscriptions" -H "$AUTH" -H "$JSON" -d '{"planCode":"pro"}')
 G5=$(echo "$R5" | J "d['creditsGranted']")
@@ -129,6 +143,25 @@ done
 AFTER=$(CURL "$API/credits" -H "$AUTH" | J "d['balance']")
 [ "$AFTER" = "$BEFORE" ] && ok "来回切换 3 轮后余额未增长（$BEFORE == $AFTER）" \
   || bad "**漏洞仍在**：来回切换刷出了 $((AFTER - BEFORE)) 积分（$BEFORE -> $AFTER）"
+
+# 同一次来回切换，也是"订阅行会不会越堆越多"的最强复现手法：
+# 老实现每一跳都是"取消旧行 + 插新行"，跑完这里表里会有 9 行，且随切换次数无限增长。
+ROWS7=$(sub_rows)
+[ "$ROWS7" = "1" ] && ok "来回切换 3 轮后订阅表仍只有 1 行（老实现此处会堆到 9 行）" \
+  || bad "订阅行数 = $ROWS7（期望 1）——切换在累积历史行，「我的订阅」表格会越点越长"
+
+# 切换痕迹要留得下来，否则"复用一行"就等于丢历史
+S1=$(CURL "$API/subscriptions" -H "$AUTH")
+SC=$(echo "$S1" | J "d[0].get('switchCount', 0) if d else 0")
+PP=$(echo "$S1" | J "d[0].get('previousPlanCode') if d else None")
+if [ "${SC:-0}" -ge 1 ] 2>/dev/null; then
+  ok "订阅行记下了切换痕迹（switchCount=$SC，previousPlanCode=$PP）"
+else
+  bad "订阅行没有切换痕迹：switchCount=$SC previousPlanCode=$PP"
+fi
+LEN=$(echo "$S1" | J "len(d)")
+[ "$LEN" = "1" ] && ok "GET /subscriptions 只返回当前订阅（1 条，不再返回一堆 CANCELLED 历史行）" \
+  || bad "GET /subscriptions 返回了 $LEN 条（期望 1）"
 
 hdr "8. 账本对账"
 FI=$(CURL "$API/credits" -H "$AUTH")
