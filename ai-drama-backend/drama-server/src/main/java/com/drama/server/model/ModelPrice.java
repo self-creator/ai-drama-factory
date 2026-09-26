@@ -18,7 +18,10 @@ package com.drama.server.model;
  * @param estCostYuanPerCall  折算后的一次调用成本（元）—— **唯一参与排序的量**
  * @param estLatencySec       预估时延（秒），同价时比它
  * @param free                是否免费档
- * @param directCallable      是否可直连（WorkBuddy 无第三方端点 ⇒ false，只能 Agent 交接）
+ * @param directCallable      **这个 provider 真的能被调到**（不是"有没有 URL"）。
+ *                            silflow / volc-ark 走 HTTP 直连；WorkBuddy 无第三方端点，
+ *                            走本项目的 Agent 交接通道（providerId 同为 workbuddy）。
+ *                            通道没实现的能力不算可调用——把调不动的东西排进方案是骗人。
  * @param sourceUrl           价格出处 URL
  */
 public record ModelPrice(

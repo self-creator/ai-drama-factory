@@ -8,15 +8,19 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 全量价格目录：三家平台 · 43 条。
+ * 全量价格目录：三家平台 · 36 条。
  *
  * <p>三条纪律：
  * <ol>
  *   <li><b>每条都必须带 sourceUrl</b>——"凭记忆写数字"是这类目录最容易烂掉的地方，
  *       验收脚本会校验"缺失 0 条"。</li>
- *   <li><b>官方原样单价保留在 priceYuan</b>做溯源，排序只用折算后的 estCostYuanPerCall。</li>
- *   <li>WorkBuddy 的 9 条**全部标记 directCallable=false**：它没有第三方端点，
- *       官方也不公开倍率换多少钱，只能 Agent 交接——把不可直连的东西排进方案是骗人。</li>
+ *   <li><b>官方原样单价保留在 priceYuan</b>做溯源，排序只用折算后的 estCostYuanPerCall。
+ *       WorkBuddy 是**积分倍率**口径、官方不公开倍率换多少钱，所以它的 estCostYuanPerCall
+ *       一律留空（不折算，也不许折算）——折算一个猜出来的数字比不折算更糟。</li>
+ *   <li><b>{@code directCallable} 的含义是"这个 provider 真的能被调到"，不是"有没有 URL"。</b>
+ *       silflow / volc-ark 走 HTTP 直连；WorkBuddy 没有第三方端点，走的是本项目的
+ *       **Agent 交接通道**（{@code drama.agent-bridge} 插件，providerId 同为 {@code workbuddy}）——
+ *       通道实现了哪个能力，哪个能力才算可调用。把不可调用的东西排进方案是骗人。</li>
  * </ol>
  */
 @Component
@@ -162,33 +166,46 @@ public class ModelPriceCatalog {
     /**
      * WorkBuddy：**积分倍率**口径（x0.00 ~ x1.62），官方不公开倍率换多少钱。
      *
-     * <p>因此这里 9 条全部 {@code directCallable=false}：没有第三方端点，只能 Agent 交接。
-     * 价格仍如实登记（倍率原样），但**不参与选型**——把不可直连的东西排进方案是骗人。
+     * <p>模型 id 全部取自本机 WorkBuddy 客户端导出的**真实模型目录**（52 个），
+     * 只挑每道工序的代表档登记，避免把目录撑成一份拉不到底的清单。
+     *
+     * <p>★ 这一节曾经长这样：9 条全是 {@code deepseek-v3-wb} / {@code gpt-5-mini-wb} /
+     * {@code claude-sonnet-wb} / {@code o3-wb} / {@code gemini-pro-wb} 这类**真实目录里根本
+     * 不存在的 id**，而且 9 条**全被塞进 {@code QualityInspector} 一个能力桶**。
+     * 后果是"按能力分组"的目录里出现一个 11 条的巨大质检分组（其中 9 条其实是通用文本模型），
+     * 而剧本/角色/分镜这些真正会用它们的工序在目录里一条 WorkBuddy 都看不到。
+     *
+     * <p>交接通道建立后 {@code directCallable} 记为 true——它现在真的能产出了
+     * （见 {@link #loadWorkBuddy} 上方类注释第 3 条对 directCallable 的定义）。
      */
     private void loadWorkBuddy() {
         String p = "workbuddy";
         String n = "WorkBuddy";
 
-        addFreeWb("hy3", "混元 3", "x0.00", "官方倍率 x0.00（免费档）");
-        addFreeWb("hy4-preview-f", "混元 4 preview（免费）", "x0.00", "官方倍率 x0.00（免费档）");
-        addWb("hy4-preview", "混元 4 preview", "x0.30");
-        addWb("deepseek-v3-wb", "DeepSeek V3（WorkBuddy 宿主）", "x0.55");
-        addWb("deepseek-r1-wb", "DeepSeek R1（WorkBuddy 宿主）", "x0.90");
-        addWb("gpt-5-mini-wb", "GPT-5 mini（WorkBuddy 宿主）", "x1.00");
-        addWb("claude-sonnet-wb", "Claude Sonnet（WorkBuddy 宿主）", "x1.20");
-        addWb("gemini-pro-wb", "Gemini Pro（WorkBuddy 宿主）", "x1.35");
-        addWb("o3-wb", "o3（WorkBuddy 宿主）", "x1.62");
+        // ---- 文本类：免费档 / 默认档 / 高质档 ----
+        addWb(p, n, "ScriptGenerator", "hy3", "混元 3（免费档）", "x0.00", true);
+        addWb(p, n, "ScriptGenerator", "deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "x0.03", false);
+        addWb(p, n, "ScriptGenerator", "glm-5.3", "GLM-5.3", "x0.79", false);
+        addWb(p, n, "ComplianceChecker", "deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "x0.03", false);
+        addWb(p, n, "CharacterDesigner", "deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "x0.03", false);
+        addWb(p, n, "StoryboardGenerator", "deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "x0.03", false);
+        addWb(p, n, "QualityInspector", "deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "x0.03", false);
+
+        // ---- 图像类：真实目录里仅有的两个图像模型（官方都没标倍率） ----
+        add(p, n, "ImageGenerator", "hunyuan-image-alpha", "混元图像 Alpha（文生图）",
+                "未标倍率", "官方目录未标倍率；经 Agent 交接通道产出首帧图",
+                null, 120, false, true, WB_SRC);
+        add(p, n, "ImageGenerator", "hunyuan-image-alpha-edit", "混元图像 Alpha Edit（图生图）",
+                "未标倍率", "官方目录未标倍率；用于首帧的二次编辑",
+                null, 90, false, true, WB_SRC);
     }
 
-    private void addWb(String modelId, String modelName, String ratio) {
-        add("workbuddy", "WorkBuddy", "QualityInspector", modelId, modelName,
-                ratio, "积分倍率口径，官方不公开倍率换多少钱，无法折算成元/次",
-                null, null, false, false, WB_SRC);
-    }
-
-    private void addFreeWb(String modelId, String modelName, String ratio, String note) {
-        add("workbuddy", "WorkBuddy", "QualityInspector", modelId, modelName,
-                ratio, note, null, null, true, false, WB_SRC);
+    private void addWb(String providerId, String providerName, String capability,
+                       String modelId, String modelName, String ratio, boolean free) {
+        add(providerId, providerName, capability, modelId, modelName, ratio,
+                "积分倍率口径（官方不公开倍率换多少钱，故不折算成元/次）；"
+                        + "经 Agent 交接通道产出，非第三方直连",
+                null, 60, free, true, WB_SRC);
     }
 
     // ------------------------------------------------------------------ 查询
