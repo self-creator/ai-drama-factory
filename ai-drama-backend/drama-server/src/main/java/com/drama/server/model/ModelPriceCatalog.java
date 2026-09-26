@@ -16,7 +16,8 @@ import java.util.Map;
  *       验收脚本会校验"缺失 0 条"。</li>
  *   <li><b>官方原样单价保留在 priceYuan</b>做溯源，排序只用折算后的 estCostYuanPerCall。
  *       WorkBuddy 是**积分倍率**口径、官方不公开倍率换多少钱，所以它的 estCostYuanPerCall
- *       一律留空（不折算，也不许折算）——折算一个猜出来的数字比不折算更糟。</li>
+ *       除 **x0.00 免费档记为 0.0**（0 倍率换算是确定的 0 元）外一律留空
+ *       （不折算，也不许折算）——折算一个猜出来的数字比不折算更糟。</li>
  *   <li><b>{@code directCallable} 的含义是"这个 provider 真的能被调到"，不是"有没有 URL"。</b>
  *       silflow / volc-ark 走 HTTP 直连；WorkBuddy 没有第三方端点，走的是本项目的
  *       **Agent 交接通道**（{@code drama.agent-bridge} 插件，providerId 同为 {@code workbuddy}）——
@@ -192,15 +193,23 @@ public class ModelPriceCatalog {
                 "按 1080p × 5s 计 7.0 元/个", "视频按分辨率+时长折算：1080p/5s 片段折算 7.0 元/个",
                 7.0, 900, false, true, ARK_SRC);
 
-        // ---- TTS（元/千字符；README 里明确 TTS 需另配 key，故此处仅登记价格，未实现插件） ----
+        // ---- TTS / 质检：★ 只登记价格，不可调用 ----
+        // 这两行原先都是 directCallable=true，等于宣称"火山方舟能跑 TTS 和质检"。
+        // 但 volc-ark-plugin 里实现的只有 6 个能力（剧本/合规/角色/分镜/文生图/图生视频），
+        // **没有 TtsEngine、没有 QualityInspector**。后果不是"报错"，而是更坏的一种：
+        // 选型器按价格把火山选出来 → /apply 发现内核里没注册这个 provider → 记一条 warning 跳过
+        // → 能力静默停在 mock，而方案上白纸黑字写着"火山质检，0.0006 元/次"。
+        // 有价格照样登记（成本对比要算得清），但必须标成不可调用，让 selectableFor 过滤掉。
         add(p, n, "TtsEngine", "volc-tts-standard", "火山语音合成（标准版）",
-                "0.5 元/千字符", "本项目单段配音约 30 字符 ≈ 0.015 元/次，比方舟自身便宜口径慢，比硅基贵 10 倍",
-                0.015, 5, false, true, ARK_SRC);
+                "0.5 元/千字符", "本项目单段配音约 30 字符 ≈ 0.015 元/次（比硅基流动 CosyVoice2 贵 10 倍）；"
+                        + "volc-ark 插件未实现 TTS ⇒ 不可调用。真正可用的是 silflow 与 workbuddy",
+                0.015, 5, false, false, ARK_SRC);
 
-        // ---- 质检 ----
         add(p, n, "QualityInspector", "doubao-seed-2.0-mini", "豆包 seed 2.0 mini",
-                "0.8 元/百万 token", "逐镜头打分典型用量 ≈0.0006 元/次",
-                0.0006, 3, false, true, ARK_SRC);
+                "0.8 元/百万 token", "逐镜头打分典型用量 ≈0.0006 元/次（成本冠军）；"
+                        + "volc-ark 插件未实现质检 ⇒ 不可调用。可用的是 local-media（本地技术质检）"
+                        + "与 workbuddy（交接通道）",
+                0.0006, 3, false, false, ARK_SRC);
     }
 
     // ------------------------------------------------------------------ WorkBuddy
@@ -242,12 +251,23 @@ public class ModelPriceCatalog {
                 null, 90, false, true, WB_SRC);
     }
 
+    /**
+     * WorkBuddy 条目：**积分倍率**口径，官方不公开"倍率换多少钱"。
+     *
+     * <p>所以 {@code estCostYuanPerCall} 只在**倍率为 x0.00 时**记为 {@code 0.0}——
+     * 0 倍率乘任何单价都是 0，这是确定的，不是折算出来的；
+     * 其余倍率一律留 {@code null}（不折算），在成本排序里如实沉底。
+     *
+     * <p>★ 这里曾经把 {@code free=true} 直接当成"成本为 0"，而 {@code ModelPrice.costRankKey()}
+     * 又给 {@code free} 发无条件置顶特权——两者叠加，等于让"成本未知"的条目靠一个布尔
+     * 换到"成本最低"的位置。现在成本排序**只看 {@code estCostYuanPerCall}**，口径唯一。
+     */
     private void addWb(String providerId, String providerName, String capability,
                        String modelId, String modelName, String ratio, boolean free) {
         add(providerId, providerName, capability, modelId, modelName, ratio,
                 "积分倍率口径（官方不公开倍率换多少钱，故不折算成元/次）；"
                         + "经 Agent 交接通道产出，非第三方直连",
-                null, 60, free, true, WB_SRC);
+                free ? 0.0 : null, 60, free, true, WB_SRC);
     }
 
     // ------------------------------------------------------------------ 查询

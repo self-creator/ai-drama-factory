@@ -66,32 +66,62 @@ WorkBuddy 目录里**没有任何视频 / TTS / 音乐模型** —— 剩下几�
 **为什么需要"折算"**：三家的单位根本不可比（`元/个` vs `元/百万 token` vs `倍率`）。
 `ModelPriceCatalog`（三家平台 + 一组本地能力 · 37 条 · 缺失 `sourceUrl` 0 条）把每条价格折算成一个标量
 `estCostYuanPerCall`（一次调用约多少钱，按本项目典型用量），
-**只有它参与排序**；官方原样单价保留在 `priceYuan` 字段做溯源，且**每条都带 `sourceUrl`**（不接受"凭记忆写数字"）。
-WorkBuddy 的 `estCostYuanPerCall` **一律留空**——折算一个猜出来的数字比不折算更糟。
+**只有它参与成本排序**；官方原样单价保留在 `priceYuan` 字段做溯源，且**每条都带 `sourceUrl`**（不接受"凭记忆写数字"）。
+WorkBuddy 的 `estCostYuanPerCall` 除 **x0.00 免费档记为 `0.0`**（0 倍率换算就是 0 元，不是猜的）外**一律留空**——
+折算一个猜出来的数字比不折算更糟。
 
 **成本排序算法**（`ModelPrice.costRankKey()`）：
 
 ```
-免费       → -1      （无条件置顶：免费意味着这次生产不产生任何费用，无所谓"再省一点"）
-已知单价   → 单价升序
-成本未知   → 1e9     （沉底：无法证明它比别家便宜，就不该挤掉一个算得清账的选项）
-同价       → 比 estLatencySec
+已知折算成本 → 按它升序（免费档就是 0.0）
+成本未知     → 1e9 沉底（无法证明它比别家便宜，就不该挤掉一个算得清账的选项）
+同价         → 比 estLatencySec
 ```
+
+> ⚠ **这里曾经有一个 `免费 → -1（无条件置顶）` 的特权档，已删除。** 它有两个后果：
+> ① "免费"被同时当成"不花钱"和"应该被自动选中"，而后者是**资格问题**（能不能直连、时延是否可接受），
+> 不该由成本字段决定；② 它与本方法自己的"成本未知要沉底"**直接矛盾**——
+> 一条 `free=true` 但 `estCostYuanPerCall=null` 的条目（积分倍率口径不折算）会靠 -1 置顶，
+> 等于**"成本未知"用了一个布尔就换到"成本最低"的位置**。
+> 现在成本排序只认 `estCostYuanPerCall` 一个口径，且不变量是「标了 `free` 就必须把成本记为 `0.0`」。
+> 单测 `ModelSelectorTest` 与门禁 `docs/verify-model-selector.sh` 守住它。
+
+**均衡策略的时延项**（`ModelPrice.latencyScore()`）：`log1p(秒) / log1p(3600)`，**严格单调、不设上限**。
+
+```
+10 分钟 → 0.781      42 分钟 → 0.958      8 小时 → 1.254     1 小时 = 1.0（刻度，不是上限）
+```
+
+> ⚠ **这里曾经是 `Math.min(秒, 600) / 600`**：600 秒小于所有视频类条目的时延，
+> 于是 **10 分钟、42 分钟、8 小时拿到完全相同的 1.0**——均衡策略对"免费但极慢"的候选彻底无感，
+> 时间量级被抹平。改成对数评分后机制才"看得见量级"。
+
+**时延闸门**（回答"只在 N 秒内选会得到什么"）：
+`plan`/`apply`/`select` 都支持 `maxLatencySec=N`；`>0` 时预估时延超限的候选项**不进自动候选**，
+但会**如实列进 `excludedByLatency` 并说明"仍可手动指定"**（登记在目录 / 可手动选 / 可自动选是三件事）。
+默认闸门由 `drama.model.auto-max-latency-sec` 决定，**默认 0 = 不设闸门**——
+现有最慢条目是硅基流动图生视频（1800 秒 = 30 分钟），它是正式产线的正常成员，
+一刀切的默认闸门会把它也挡掉，那不是修缺陷而是制造新缺陷。
 
 **四种策略**：`COST_FIRST 成本优先` / `TIME_FIRST 时间优先` / `QUALITY_FIRST 质量优先` / `BALANCED 均衡`。
 
 ```
 GET  /api/models/strategies   策略清单
 GET  /api/models/catalog      全量价格目录（按能力分组，含 cheapest / fastest）
-GET  /api/models/plan?strategy=COST_FIRST   生成方案（不落地，先看再决定）
+GET  /api/models/plan?strategy=COST_FIRST&maxLatencySec=600   生成方案（不落地，先看再决定）
 GET  /api/models/current      当前生效的选型与路由（含每个能力的候选 provider 与 override 标记）
 GET  /api/models/coverage     ★ 仍在用 mock 的能力清单 —— "为什么还有 mock 数据"的唯一权威答案
-POST /api/models/apply?strategy=…   （ADMIN）逐能力改内核路由，立即生效
+GET  /api/models/select?capability=&strategy=  ★ 单能力选型详情：含每个候选的评分明细（costRankKey / latencyScore / balancedKey / qualityRankKey / won）
+POST /api/models/apply?strategy=…&maxLatencySec=…   （ADMIN）逐能力改内核路由，立即生效
 POST /api/models/reset              （ADMIN）取消选型，路由退回**启动态**
 POST /api/models/probe?providerId=&capability=  （ADMIN）★ 单能力连通性自检
 POST   /api/models/override?capability=&providerId= （ADMIN）★ 手动指定**单个**能力走哪个 provider
 DELETE /api/models/override?capability=             （ADMIN）撤销该项覆盖，退回启动态基线
 ```
+
+> `apply` 的返回里除了 `applied`，还有 **`skipped`**（选中了但本进程没注册该 provider ⇒ **未改动**）
+> 与 **`noCandidate`**（没选出候选，如被闸门全挡下），每一项都带人话原因。
+> 这两类以前是静默的——后果就是"方案上写着 A、实际跑的还是 B"，而接口全绿。
 
 **管理后台 → 「模型配置」页签**是上面这套接口的操作界面：19 个能力逐行列出候选 provider
 （下拉切换）、当前生效者（mock 标红）、以及每题一次的「测试」按钮。`apply` 与 `override`
@@ -598,6 +628,97 @@ ffmpeg 每 0.5 秒输出一行进度，**写满 OS 管道缓冲区（约 64KB）
   "当前生效者 ≠ 目标 provider" 的场景，断言两者结论必须不同 ——
   若 probe 还在探 `activeProvider`，这条会立刻红。
 
+### 2.11 ★ 选型器的两个假象：**"免费"买到无限时间** + 目录**虚标"可调用"**
+
+起因是"能不能把本地 MiniMax H3 接进来"。调研报告（`docs/MiniMaxH3接入可行性报告.md`）
+顺带挖出两个**不依赖 H3 就已经存在**的缺陷，所以先做了第 0.5 步：只修选型器，不接 H3。
+
+**缺陷一：`free` 被当成"无条件置顶"的特权，而且与它自己的规则直接矛盾。**
+
+`ModelPrice.costRankKey()` 原文三段：
+
+```
+免费       → -1      （无条件置顶：免费意味着这次生产不产生任何费用，无所谓"再省一点"）
+已知单价   → 单价升序
+成本未知   → 1e9     （沉底：无法证明它比别家便宜，就不该挤掉一个算得清账的选项）
+```
+
+第一档和第三档**打架**：一条 `free=true` 但 `estCostYuanPerCall=null` 的条目
+（WorkBuddy 是积分倍率口径，官方不公开倍率换多少钱，所以不折算）会拿到 `-1` 置顶
+—— 等于**"成本未知"用一个布尔换到了"成本最低"的位置**。
+更根本的是语义错位：`free` 同时在说两件事 —— "不花钱"和"应该被自动选中"，
+而后者是**资格问题**（能不能直连、时延能不能接受），不该由成本字段决定。
+
+**缺陷二：均衡策略的时延项在 600 秒饱和。**
+
+```java
+double latPart = Math.min(p.latencyKey() == Integer.MAX_VALUE ? 60 : p.latencyKey(), 600) / 600.0;
+```
+
+600 秒小于**所有**视频类条目的时延，于是 **10 分钟、42 分钟、8 小时拿到的分完全相同（都是 1.0）**
+—— 均衡策略对"免费但极慢"的候选**彻底无感**，时间量级被抹平。
+`TIME_FIRST` 用原始秒数排序所以没事，`QUALITY_FIRST` 把免费档记 `100.0` 沉底所以也没事，
+**只有 `COST_FIRST` / `BALANCED` 会中招**。
+
+**为什么一直没炸**：目录里仅有的免费条目是 `local-media`（时延 1 / 2 / 5 秒）——
+**又免费又快**，"无条件置顶"恰好是对的。**这个机制从没见过"免费但慢"的成员。**
+
+**顺带修出的既有缺陷：目录里有 2 条虚标 `directCallable=true`。**
+
+这是本轮最"安静"的一处：火山方舟的 `TtsEngine` 与 `QualityInspector` 在 catalog 里声明可调用，
+而 `volc-ark-plugin` 里**根本没有这两个实现**。内核启动日志自己就是证据：
+
+```
+[kernel] 插件 drama.volc-ark 装载完成，登记能力
+  [ScriptGenerator:volc-ark, ComplianceChecker:volc-ark, CharacterDesigner:volc-ark,
+   StoryboardGenerator:volc-ark, ImageGenerator:volc-ark, VideoGenerator:volc-ark,
+   TextOptimizer:volc-ark]        ← 只有 7 项，没有 TtsEngine / QualityInspector
+```
+
+后果不是报错，而是更坏的一种：选型器按价格把火山选出来 → `/apply` 发现内核没注册该 provider
+→ **只留一行 warning 就跳过** → 能力静默停在 mock，而方案上白纸黑字写着"火山质检 0.0006 元/次"。
+与 §2.10 的 probe 假象同一类：**接口全绿，结论是错的。**
+
+- **修法**：
+  1. 成本排序**只认 `estCostYuanPerCall` 一个口径**，删掉 `free` 的特权档；
+     不变量是「标了 `free` 就必须把成本记成 `0.0`」（`0 × 任何单价 = 0` 是确定的，不是折算出来的）；
+  2. `latencyScore() = log1p(秒) / log1p(3600)`，**严格单调、不设上限**
+     （10 分钟 / 42 分钟 / 8 小时 → 0.781 / 0.958 / 1.254）；
+  3. 两条虚标改 `false`，`priceNotes` 写明"插件未实现 ⇒ 不可调用"；
+  4. `apply` 的静默跳过改为如实返回 `skipped` / `noCandidate` + 每项人话原因；
+  5. **新增时延闸门**（`plan`/`apply`/`select` 的 `maxLatencySec`，默认由
+     `drama.model.auto-max-latency-sec` 决定且**默认 0 = 不设**）：超限候选不进自动候选，
+     但**如实列进 `excludedByLatency` 并说明"仍可手动指定"**。
+     默认不设闸门是刻意的：现有最慢条目是硅基流动图生视频（1800 秒），它是正式产线的正常成员，
+     一刀切的默认闸门会把它一起挡掉，那不是修缺陷而是制造新缺陷；
+  6. `/api/models/select` 额外返回每个候选的评分明细（`costRankKey` / `latencyScore` /
+     `balancedKey` / `qualityRankKey` / `won`）——"为什么是它"必须能被外部核对，
+     不能只靠信任一句结论。
+- **门禁**：`ModelSelectorTest`（7 项单测）+ `docs/verify-model-selector.sh`（21 项）。
+  最有价值的是第 2 节那条**交叉核对**：catalog 里每条 `directCallable=true` 的
+  `(provider, capability)`，必须能在 `/api/models/current` 的"内核实际注册 provider"里找到
+  —— **单看目录看不出真假，必须与内核当场对账**；这条断言在修复前会红 2 条。
+  最有价值的是第 3 节那条**不饱和断言**：同一能力下"时延更大却拿到相同分数"即判红
+  —— 旧公式下 `600/900/1800` 三档必然同分。
+- **单测做了证伪**：临时把两个方法回填成旧写法，正好这 3 项断言变红
+  （`latencyScoreIsStrictlyMonotonic` / `balancedKeySeesLatencyDifference` /
+  `freeDoesNotBuyUnconditionalPriority`）⇒ 断言不是橡皮图章。
+- **⚠ 一个诚实的结论：修完之后 `BALANCED` 照样会选"免费但慢"的那个。**
+  那不是没修干净，而是**修完之后机制给出了一个诚实答案**——旧实现的病是**瞎**
+  （把 30 分钟和 8 小时当成一样），不是"选错了"。
+  按同口径算单位时间产出，本地 H3 在**成本和时间两个维度上都是赢的**（0 元 / 42.5 分钟
+  vs 6 元 / 90 分钟做 15 秒素材），唯一劣势是**分辨率**，而 `BALANCED` 的公式里没有分辨率这一维。
+  ⇒ **"要不要让它进自动产线"是产品决定**，用闸门显式表达，而不是让算法偷偷替用户决定。
+- **本轮踩到的坑（值得记）**：为了跑第 3~6 节，我把实例的 `available-providers` 放宽成
+  `mock,silflow,volc-ark,workbuddy,local-media`，回归门禁**立刻红 2 项**：
+  新建项目停在 RUNNING、0/10 道工序完成。
+  原因不在本轮代码，而在内核**既有的**基线优先级
+  【启动 provider → **白名单里的非 mock** → 本地免密 → mock】（`DramaKernel.refreshBaseline`）：
+  `workbuddy` 一进白名单，剧本/合规/角色/分镜四道的基线就变成 **Agent 交接通道**，
+  无人应答时要等到 `drama.model.workbuddy.timeout-sec`（默认 900 秒）才**显式失败**
+  ——也就是说，那个档位下的演示链路会卡 15 分钟，而 `/api/models/coverage` 一声不吭。
+  ⇒ **换回默认档（`available-providers=mock`）后 11 项全过。** 这个坑已写进两条门禁的头部说明。
+
 ## 三、体验层：用户看得见的问题
 
 ### 3.1 导出成片 404
@@ -683,7 +804,7 @@ bash docs/verify-regression-sweep.sh   # 零成本：provider=mock 串跑 11 项
 | 多 provider 路由 | 同名能力多 provider，按 `order()` 排序 | `ScriptGenerator: [silflow, volc-ark, mock-script]` |
 | 无数据不造假 | §3.2 / §3.4 | 无数据时 `hasData=false`，不画假曲线 |
 | 全链路 11 道工序 | mock 串跑 SCRIPT→SUBTITLE | 至少 9 道完成 |
-| 成片复验门 | §1.1 拒绝"没有声音的成片" | mock 无音轨 ⇒ COMPOSE **明确失败**（正确行为） |
+| 成片复验门 | §1.1 拒绝"没有声音的成片" | 二者都是正确结果：**COMPLETED**（字幕/BGM 已由 `local-media` 产出真音轨）或 **FAILED 且原因写明"不含音轨"**。绝不允许"无音轨却 COMPLETED" |
 | 计费对账恒等式 | `余额 == Σ(IN) − Σ(OUT)` | `balanced=true` |
 
 另有两个按需验收脚本：
@@ -699,6 +820,25 @@ bash docs/verify-real-assets.sh      # ~2 积分：retry fromStage=TTS，验真�
 bash docs/verify-plan-grant-once.sh  # 首赠幂等：注册账本 + 首赠发放 + 重复/取消后重订不发 + 来回切换不涨
 bash docs/verify-demo-live.sh        # demo 档「只测不启」全链路冒烟（11 工序 COMPLETED + 成片音轨）
 NODE_PATH=<node_modules> node docs/ui-plan-picker.mjs   # 真浏览器点一遍「选套餐 → 点订阅」交互
+```
+
+模型选型域（**零成本**，不调用任何模型；与 §2.11 配套）：
+
+```bash
+mvn -o -pl drama-server -am test -Dtest=ModelSelectorTest -Dsurefire.failIfNoSpecifiedTests=false
+                                     # 7 项单测：不饱和 / 无 free 特权 / 目录不变量 / 闸门 / 策略差异
+bash docs/verify-model-selector.sh   # 21 项：★ directCallable 与内核实际注册 provider 交叉核对（抓虚标）
+bash docs/verify-model-override.sh   # 21 项：手动切换 + 连通性自检（probe 探的是指定对象）
+```
+
+> ⚠ `verify-model-selector.sh` 的第 3~6 节要求实例的 `available-providers` 里含真平台
+> （纯 mock 档下会明确 SKIP）。但**放宽白名单会改变启动态基线**——
+> 见 §2.11 末尾那个坑：`workbuddy` 一进白名单，剧本等四道就会走 Agent 交接通道并等 900 秒。
+> **建议在专用实例上跑它，跑完换回 `--drama.model.available-providers=mock`。**
+
+```bash
+bash docs/verify-compose-fix.sh      # 零成本：retry fromStage=COMPOSE，ffmpeg 探产物时长/音轨
+bash docs/verify-real-assets.sh      # ~2 积分：retry fromStage=TTS，验真实字幕时间轴/BGM/配音时长
 ```
 
 > ⚠ 探产物**必须用 `ffmpeg -loglevel info`**：`Duration` / `Stream` / `Audio:` 全是 info 级，

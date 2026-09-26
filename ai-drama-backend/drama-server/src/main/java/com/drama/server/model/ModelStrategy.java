@@ -9,10 +9,10 @@ package com.drama.server.model;
  */
 public enum ModelStrategy {
 
-    COST_FIRST("成本优先", "先比折算单价；免费档无条件置顶"),
+    COST_FIRST("成本优先", "先比折算单价；同成本比时延（免费档即 0 元，靠成本确为 0 取胜，不额外置顶）"),
     TIME_FIRST("时间优先", "先比预估时延；同等时延看成本"),
     QUALITY_FIRST("质量优先", "先比质量档位；同等档位看成本"),
-    BALANCED("均衡", "成本与时延各占一半权重");
+    BALANCED("均衡", "成本与时延各占一半权重；成本以 10 元/次为满分，时延用不饱和的对数评分");
 
     private final String displayName;
     private final String rule;

@@ -15,9 +15,12 @@ package com.drama.server.model;
  * @param modelName           模型显示名
  * @param priceYuan           官方原样单价（字符串，因为口径各不同："0.5 元/百万 token"）
  * @param priceNotes          计价口径说明
- * @param estCostYuanPerCall  折算后的一次调用成本（元）—— **唯一参与排序的量**
- * @param estLatencySec       预估时延（秒），同价时比它
- * @param free                是否免费档
+ * @param estCostYuanPerCall  折算后的一次调用成本（元）—— **唯一参与成本排序的量**
+ * @param estLatencySec       预估时延（秒）。{@link #latencyKey()} 用它做同价裁决与展示，
+ *                            均衡策略用 {@link #latencyScore()}（对数归一化）参与加权
+ * @param free                是否免费档。**只表达"不花钱"这个事实**——用于展示与质量档位判定，
+ *                            **不参与成本排序**（成本排序一律看 {@code estCostYuanPerCall}）。
+ *                            不变量：{@code free=true} 的条目必须把成本记为 {@code 0.0}
  * @param directCallable      **这个 provider 真的能被调到**（不是"有没有 URL"）。
  *                            silflow / volc-ark 走 HTTP 直连；WorkBuddy 无第三方端点，
  *                            走本项目的 Agent 交接通道（providerId 同为 workbuddy）。
@@ -39,34 +42,80 @@ public record ModelPrice(
         String sourceUrl
 ) {
 
+    /** 成本未知的排序键 —— 沉底（1e9 元/次，任何真实单价都够不着）。 */
+    public static final double COST_UNKNOWN = 1e9;
+
     /**
-     * 成本排序键。
+     * 时延评分的参考点（秒）：**恰好 1 小时记 1.0**。
+     *
+     * <p>它是"刻度"，**不是上限** —— 更慢的继续增长（8 小时 ≈ 1.25）。见 {@link #latencyScore()}。
+     */
+    public static final int LATENCY_REF_SEC = 3600;
+
+    /** 时延未填写时按"极慢"处理（评分口径，约 1e6 倍参考点）——不能因为"没写"就显得快。 */
+    public static final double LATENCY_UNKNOWN = 1e6;
+
+    /**
+     * 成本排序键（越小越省）。
      *
      * <pre>
-     * 免费       → -1      （无条件置顶：免费意味着这次生产不产生任何费用，无所谓"再省一点"）
-     * 已知单价   → 单价升序
-     * 成本未知   → 1e9     （沉底：无法证明它比别家便宜，就不该挤掉一个算得清账的选项）
+     * 已知折算成本 → 直接按它升序（免费档就是 0.0，靠"成本确为 0"取胜）
+     * 成本未知     → COST_UNKNOWN 沉底
      * </pre>
      *
-     * <p>这个规则的每一档都有理由，不是随手排的：把"免费"排在很便宜的收费档后面，
-     * 用户点"成本优先"却得到一个要花钱的方案，是算法在骗人。
+     * <p>★ 这里**不再为 {@code free} 单独开一档特权**（旧实现是 {@code if (free) return -1.0}）。
+     * 那样写有两个后果，第二个是真缺陷：
+     *
+     * <ol>
+     *   <li>语义上，"免费"被同时当成"不花钱"和"应该被自动选中"。后者根本不该由成本字段决定——
+     *       "能不能进自动产线"是**资格问题**（可不可直连、时延是否可接受），
+     *       见 {@link #selectable()} 与选型器的时延闸门。</li>
+     *   <li>它与本方法自己的第三档**直接矛盾**：一条 {@code free=true} 但
+     *       {@code estCostYuanPerCall == null} 的条目（积分倍率口径，官方不公开倍率换多少钱）
+     *       会拿到 -1.0 置顶，而下面明明写着"成本未知要沉底"。
+     *       等于**"成本未知"靠一个布尔就换到了"成本最低"的位置**。</li>
+     * </ol>
+     *
+     * <p>改后的不变量：**免费档必须把 {@code estCostYuanPerCall} 记成 0.0**
+     * （0 倍率换算是确定的 0 元，不是猜的）；成本确实未知就如实沉底。
+     * 这条不变量由 {@code ModelSelectorTest} 与 {@code docs/verify-model-selector.sh} 守住。
      */
     public double costRankKey() {
-        if (free) {
-            return -1.0;
-        }
         if (estCostYuanPerCall == null) {
-            return 1e9;
+            return COST_UNKNOWN;
         }
-        return estCostYuanPerCall;
+        return Math.max(0.0, estCostYuanPerCall);
     }
 
-    /** 同价时比时延；没写时延的垫底。 */
+    /**
+     * 时延评分（0 起，越大越慢；约 1.0 = 1 小时）。
+     *
+     * <p>★ **刻意不设饱和上限。** 旧实现是 {@code Math.min(sec, 600) / 600.0}：
+     * 600 秒小于所有视频类条目的时延，于是 **10 分钟、42 分钟、8 小时拿到的分数完全相同
+     * （都是 1.0）** —— 均衡策略对"免费但极慢"的候选彻底无感，时间量级被抹平。
+     *
+     * <p>改用对数压缩 {@code log1p(sec) / log1p(LATENCY_REF_SEC)}：**严格单调、没有上界**。
+     * 取对数是为了让 1 秒 ~ 1 小时这一段（占绝大多数调用）仍有分辨力，
+     * 同时不至于让"几小时"一项就把成本项压成无关紧要。
+     */
+    public double latencyScore() {
+        if (estLatencySec == null) {
+            return LATENCY_UNKNOWN;
+        }
+        return Math.log1p(Math.max(0, estLatencySec)) / Math.log1p(LATENCY_REF_SEC);
+    }
+
+    /** 原始时延（秒）：用于 TIME_FIRST 排序、时延闸门与展示；没写时延的垫底。 */
     public int latencyKey() {
         return estLatencySec == null ? Integer.MAX_VALUE : estLatencySec;
     }
 
-    /** "可参与选型"= 可直连 + 价格口径有出处。 */
+    /**
+     * "可以参与选型"= 可直连 + 价格口径有出处。
+     *
+     * <p>注意它**不回答**"能不能被自动选中"——那是 {@link #selectable()} 再叠加时延闸门之后的问题，
+     * 由选型器决定。把两件事混在一个地方，就会出现"免费就自动置顶"那种假象。
+     */
     public boolean selectable() {
         return directCallable && sourceUrl != null && !sourceUrl.isBlank();
     }

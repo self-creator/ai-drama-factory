@@ -55,6 +55,23 @@ public class ModelRouter {
     private volatile ModelStrategy lastStrategy = ModelStrategy.BALANCED;
     private volatile java.time.Instant lastAppliedAt;
 
+    /**
+     * 时延闸门默认值（秒/次），来自 {@code drama.model.auto-max-latency-sec}。
+     * {@code <=0} = 不设闸门。
+     *
+     * <p>★ **刻意默认不开。** 现有一号最慢的条目是硅基流动图生视频（1800 秒 = 30 分钟），
+     * 它是正式产线的正常成员，一刀切的默认闸门会把它也挡掉 —— 那不是修缺陷，是制造新缺陷。
+     * 需要"只在 N 秒内选"时，用接口上的 {@code maxLatencySec} 参数（可先 plan 看结果），
+     * 或把这条配置打开。
+     */
+    @Value("${drama.model.auto-max-latency-sec:0}")
+    private int autoMaxLatencySec;
+
+    /** 生效的时延闸门：显式传参优先，其次配置默认。 */
+    private int gate(int requested) {
+        return requested > 0 ? requested : autoMaxLatencySec;
+    }
+
     public ModelRouter(DramaKernel kernel, ModelSelector selector, ModelPriceCatalog catalog) {
         this.kernel = kernel;
         this.selector = selector;
@@ -81,21 +98,34 @@ public class ModelRouter {
 
     /** 生成方案（不落地）。 */
     public Map<String, Object> plan(ModelStrategy strategy, List<String> capabilities) {
+        return plan(strategy, capabilities, 0);
+    }
+
+    /** 生成方案（不落地；{@code maxLatencySec>0} 时只看"在 N 秒内选"会得到什么）。 */
+    public Map<String, Object> plan(ModelStrategy strategy, List<String> capabilities, int maxLatencySec) {
         List<String> caps = (capabilities == null || capabilities.isEmpty())
                 ? DEFAULT_CAPABILITIES : capabilities;
-        return selector.plan(caps, strategy, allowedProviders());
+        return selector.plan(caps, strategy, allowedProviders(), gate(maxLatencySec));
     }
 
     /**
      * 落地：逐能力改内核路由，立即生效。
      *
-     * @return 实际改动项
+     * @return 实际改动项 + **没改动的原因**（跳过的项不再只留一条 warning）
      */
     public Map<String, Object> apply(ModelStrategy strategy, List<String> capabilities) {
+        return apply(strategy, capabilities, 0);
+    }
+
+    public Map<String, Object> apply(ModelStrategy strategy, List<String> capabilities, int maxLatencySec) {
         List<String> caps = (capabilities == null || capabilities.isEmpty())
                 ? DEFAULT_CAPABILITIES : capabilities;
+        int g = gate(maxLatencySec);
 
         List<Map<String, Object>> applied = new ArrayList<>();
+        List<Map<String, Object>> skipped = new ArrayList<>();
+        List<Map<String, Object>> noCandidate = new ArrayList<>();
+
         for (String capName : caps) {
             Capability cap = capabilityOf(capName);
             if (cap == null) {
@@ -103,14 +133,31 @@ public class ModelRouter {
             }
             // 只在该能力确实注册了这个 provider 时才改；否则改了一个不存在的 provider
             // 只会让内核在取用时"按 order 兜底"，等于没改却记了一笔
-            ModelSelector.Selection sel = selector.select(capName, strategy, allowedProviders());
+            ModelSelector.Selection sel = selector.select(capName, strategy, allowedProviders(), g);
             if (sel.winner() == null) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("capability", capName);
+                m.put("capabilityName", cap.displayName());
+                m.put("reason", sel.reason());
+                noCandidate.add(m);
                 continue;
             }
             String pid = sel.winner().providerId();
             if (!kernel.providerIds(cap).contains(pid)) {
+                // ★ 不能只打一条日志就算完。这是"方案上写了 A、实际什么都没发生"的现场：
+                // 以前的写法把它降级成一行 warning，于是用户看到的 applied 列表里没有它、
+                // 也没有任何地方说它为什么不在——能力静默停在原 provider。
                 log.warn("[model] 能力 {} 的候选 provider={} 未注册（插件未装载？），跳过该项",
                         capName, pid);
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("capability", capName);
+                m.put("capabilityName", cap.displayName());
+                m.put("plannedProviderId", pid);
+                m.put("modelName", sel.winner().modelName());
+                m.put("registeredProviders", kernel.providerIds(cap));
+                m.put("reason", "选中的 provider 未在本进程注册（插件未装载？），"
+                        + "该项**未改动**路由，能力仍走原 provider");
+                skipped.add(m);
                 continue;
             }
             kernel.override(cap, pid);
@@ -124,13 +171,21 @@ public class ModelRouter {
 
         lastStrategy = strategy;
         lastAppliedAt = java.time.Instant.now();
-        log.info("[model] 已应用 {} 项路由（策略 {}）", applied.size(), strategy.displayName());
+        log.info("[model] 已应用 {} 项路由（策略 {}），跳过 {} 项，无候选 {} 项",
+                applied.size(), strategy.displayName(), skipped.size(), noCandidate.size());
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("strategy", strategy.name());
         out.put("strategyName", strategy.displayName());
         out.put("applied", applied);
         out.put("appliedCount", applied.size());
+        out.put("skipped", skipped);
+        out.put("skippedCount", skipped.size());
+        out.put("noCandidate", noCandidate);
+        out.put("noCandidateCount", noCandidate.size());
+        out.put("latencyGateSec", g > 0 ? g : null);
+        out.put("note", "applied = 真的改了路由的项；skipped = 选出来了但本进程没注册该 provider"
+                + "（**未改动**，见每项 reason）；noCandidate = 没选出候选（如被时延闸门全挡下）");
         out.put("appliedAt", lastAppliedAt);
         out.put("effectiveRoutes", current());
         out.put("mockCapabilities", mockCoverage());

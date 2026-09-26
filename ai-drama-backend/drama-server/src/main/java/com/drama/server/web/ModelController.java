@@ -67,11 +67,17 @@ public class ModelController {
         return out;
     }
 
-    /** 生成方案（**不落地**，先看再决定）。 */
+    /**
+     * 生成方案（**不落地**，先看再决定）。
+     *
+     * @param maxLatencySec 时延闸门（秒/次）。{@code >0} 时只看"在 N 秒内能选什么"，
+     *                      超限候选如实列进每项的 {@code excludedByLatency}。{@code 0} = 用配置默认。
+     */
     @GetMapping("/plan")
     public Map<String, Object> plan(@RequestParam(defaultValue = "BALANCED") String strategy,
-                                    @RequestParam(required = false) List<String> capability) {
-        return router.plan(ModelStrategy.parse(strategy), capability);
+                                    @RequestParam(required = false) List<String> capability,
+                                    @RequestParam(defaultValue = "0") int maxLatencySec) {
+        return router.plan(ModelStrategy.parse(strategy), capability, maxLatencySec);
     }
 
     /** 当前生效的选型与路由。 */
@@ -86,12 +92,19 @@ public class ModelController {
         return router.coverage();
     }
 
-    /** 落地选型（逐能力改内核路由，立即生效）。 */
+    /**
+     * 落地选型（逐能力改内核路由，立即生效）。
+     *
+     * <p>返回里除了 {@code applied}，还有 {@code skipped}（选中了但本进程没注册该 provider
+     * ⇒ **未改动**）与 {@code noCandidate}（没选出候选）。这两类以前是静默的，
+     * 直接后果就是"方案上写着 A、实际跑的还是 B"。
+     */
     @PostMapping("/apply")
     public Map<String, Object> apply(@RequestParam(defaultValue = "BALANCED") String strategy,
-                                     @RequestParam(required = false) List<String> capability) {
+                                     @RequestParam(required = false) List<String> capability,
+                                     @RequestParam(defaultValue = "0") int maxLatencySec) {
         AuthFilter.requireRole(AppUser.Role.ADMIN);
-        return router.apply(ModelStrategy.parse(strategy), capability);
+        return router.apply(ModelStrategy.parse(strategy), capability, maxLatencySec);
     }
 
     /**
@@ -134,17 +147,27 @@ public class ModelController {
         return router.revokeOverride(capability);
     }
 
-    /** 供调试：单能力选型详情。 */
+    /**
+     * 供调试：单能力选型详情。
+     *
+     * <p>★ 除结论外还返回 {@code candidates} —— 每个候选的 costRankKey / latencyScore /
+     * balancedKey / qualityRankKey 与是否胜出。这样"为什么是它"可以被外部核对，
+     * 不用靠信任一句结论（结论错了没有任何东西能发现）。
+     */
     @GetMapping("/select")
     public Map<String, Object> select(@RequestParam String capability,
-                                      @RequestParam(defaultValue = "BALANCED") String strategy) {
+                                      @RequestParam(defaultValue = "BALANCED") String strategy,
+                                      @RequestParam(defaultValue = "0") int maxLatencySec) {
         ModelSelector.Selection s = selector.select(capability, ModelStrategy.parse(strategy),
-                router.allowedProviders());
+                router.allowedProviders(), maxLatencySec);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("capability", capability);
         out.put("strategy", strategy);
+        out.put("maxLatencySec", maxLatencySec > 0 ? maxLatencySec : null);
         out.put("winner", s.winner());
         out.put("reason", s.reason());
+        out.put("candidates", s.candidates());
+        out.put("excludedByLatency", s.excludedByLatency());
         return out;
     }
 }
