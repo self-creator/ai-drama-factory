@@ -344,6 +344,31 @@ public class DramaKernel {
     }
 
     /**
+     * 把某能力的**基线路由**也对齐到 provider。
+     *
+     * <p>为什么需要它：基线原本只在 {@link #register} 里按 {@code putIfAbsent} 落定，
+     * 于是当"启动 provider 与 mock 都注册了同一个能力"时（如 {@code workbuddy} 与
+     * {@code mock-media} 都实现 ImageGenerator），基线归谁取决于**插件装载顺序**。
+     * 由 {@code PluginRegistry.switchModelLayer} 在全部插件装载完成后显式对齐一次，
+     * 启动态路由才与加载顺序无关。
+     *
+     * <p>它同时让 {@link #resetToBaseline()} 的语义成立：用户点"重置"应退回
+     * **启动时 {@code drama.model.provider} 推导出来的那套路由**，
+     * 而不是退回 mock（那会让产线从真模型静默变成假数据）。
+     */
+    public synchronized void alignBaseline(Capability capability, String providerId) {
+        if (!hasProvider(capability)) {
+            return;
+        }
+        baseline.put(capability, providerId);
+        for (StageKey stage : StageKey.values()) {
+            if (catalog.requiredCapabilities(stage).contains(capability)) {
+                refreshUnitState("stage:" + stage.name(), catalog.requiredCapabilities(stage));
+            }
+        }
+    }
+
+    /**
      * 取消选型：路由退回**启动态**。
      *
      * <p>刻意不是"清空路由"——清空会让剧本/图片/视频退回"按 order 兜底"，

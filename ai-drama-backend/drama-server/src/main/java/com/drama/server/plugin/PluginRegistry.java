@@ -87,11 +87,17 @@ public class PluginRegistry {
         pluginManager.loadPlugins();
 
         kernel.markStartupProvider(startupProvider);
-        switchModelLayer(startupProvider);
 
         for (PluginWrapper wrapper : pluginManager.getPlugins()) {
             startPlugin(wrapper);
         }
+
+        // ★ 必须在**插件全部装载之后**才切模型层：switchModelLayer 是靠
+        //   kernel.providerIds(capability) 判断"该 provider 有没有登记这个能力"的，
+        //   而登记发生在 startPlugin 里。此前它被放在 startPlugin 循环之前，
+        //   注册表还是空的 ⇒ routed 恒为 0，整段路由逻辑实际是 no-op，
+        //   那句"N 项能力路由生效"永远不会打印（--drama.model.provider=X 形同虚设）。
+        switchModelLayer(startupProvider);
 
         // 先装载的插件让工序激活；这里再统一收口一次状态
         reportLoadSummary();
@@ -112,12 +118,16 @@ public class PluginRegistry {
             for (Capability c : Capability.values()) {
                 if (kernel.providerIds(c).stream().anyMatch(pid -> pid.equalsIgnoreCase(provider))) {
                     kernel.override(c, provider);
+                    // 基线也对齐：否则 reset() 会退回 mock 而不是退回启动 provider
+                    kernel.alignBaseline(c, provider);
                     routed++;
                 }
             }
             if (routed > 0) {
-                log.info("[plugin] 模型层已切换真实 provider={}（硅基流动/火山方舟），{} 项能力路由生效",
-                        provider, routed);
+                log.info("[plugin] 模型层已切换真实 provider={}，{} 项能力路由生效", provider, routed);
+            } else {
+                log.warn("[plugin] 启动 provider={} 未登记任何能力（插件没放进 plugins/？），"
+                        + "全部能力仍按各自基线路由", provider);
             }
         }
     }
