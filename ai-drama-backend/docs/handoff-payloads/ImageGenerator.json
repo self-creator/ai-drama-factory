@@ -1,0 +1,11 @@
+{
+  "assets": [
+    {
+      "assetType": "IMAGE",
+      "sourceFile": "first-frame.png",
+      "destName": "ep1-scene1-shot1.png",
+      "mimeType": "image/png",
+      "metaJson": "{\"episodeNo\":1,\"sceneNo\":1,\"shotNo\":1,\"source\":\"workbuddy-agent-handoff\"}"
+    }
+  ]
+}
