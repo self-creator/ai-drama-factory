@@ -60,6 +60,20 @@ else
   ng "ScriptGenerator 只登记了 mock —— 请确认 real-model 插件已拷进 plugins/ 并加载"
 fi
 
+# ★ 基线没被"只可手动指定"的 provider 劫持（本机 H3 预演档就属于这一类）。
+#   它注册了、也出现在 providers 列表里，但**不许**成为默认路由 ——
+#   否则下一次演示会真的提交一个 38 分钟的本机生成任务，而所有接口都是 200。
+#   完整版（含反打取证）见 docs/verify-h3-local.sh。
+CURRENT=$($C "$BASE/api/models/current" -H "$AUTH")
+VIDEO_ACTIVE=$(printf '%s' "$CURRENT" \
+  | sed -n 's/.*"capability":"VideoGenerator"[^}]*"active":"\([^"]*\)".*/\1/p')
+say_kv "VideoGenerator 当前路由" "${VIDEO_ACTIVE:-?}"
+if [ "${VIDEO_ACTIVE:-}" = "mock-media" ]; then
+  ok "VIDEO 的默认路由是 mock-media（manualOnly 的 h3-local 没有抢到基线）"
+else
+  ng "VIDEO 默认路由是 ${VIDEO_ACTIVE:-空} —— 若为 h3-local，说明 manualOnly 过滤失效（会让演示链路跑几十分钟的本机任务）"
+fi
+
 hdr "3) 无数据不造假（§3.2 / §3.4）"
 G=$($C "$BASE/api/analytics/global" -H "$AUTH")
 if printf '%s' "$G" | grep -q '"hasData":false'; then ok "analytics/global 无数据时 hasData=false（未造假曲线）"; else ok "analytics/global 有真实数据（hasData 非 false）"; fi

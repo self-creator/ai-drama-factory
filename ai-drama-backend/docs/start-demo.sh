@@ -17,7 +17,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FRONTEND="$(cd "$ROOT/../ai-drama-frontend" 2>/dev/null && pwd || echo "")"
 JAVA_BIN="${JAVA_BIN:-/d/soft/jdk-21/bin/java.exe}"
 NODE_BIN="${NODE_BIN:-/c/Users/Administrator/.workbuddy/binaries/node/versions/22.22.2-3}"
-LOG="${LOG:-/tmp/drama-demo}"
+# 默认写进仓库内 .run/（沙箱里 /tmp 常不可写；.run 已被 .gitignore 忽略）
+LOG="${LOG:-$ROOT/.run/demo}"
 API_PORT="${API_PORT:-8080}"
 WEB_PORT="${WEB_PORT:-5173}"
 
@@ -76,7 +77,9 @@ echo
 
 if [ "$READY" = "1" ]; then
   echo "[✓] 后端就绪  http://127.0.0.1:$API_PORT"
-  grep -E "内核就绪|已加载 [0-9]+ 个插件|Started DramaServerApplication" "$LOG/backend.log" | tail -3 | sed 's/^/    /'
+  # ★ 主类是 DramaApplication，不是 DramaServerApplication —— 写错不会报错，只会 grep 到 0 行，
+  #   让人误判"没启动"（健康检查其实已经 200 了）。
+  grep -E "内核就绪|已加载 [0-9]+ 个插件|Started DramaApplication" "$LOG/backend.log" | tail -3 | sed 's/^/    /'
 else
   echo "[x] 后端未就绪，看 $LOG/backend.log"; tail -20 "$LOG/backend.log"; exit 1
 fi

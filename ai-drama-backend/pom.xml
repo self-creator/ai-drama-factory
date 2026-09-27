@@ -31,6 +31,7 @@
         <module>plugins/market-source-plugin</module>
         <module>plugins/mock-analytics-plugin</module>
         <module>plugins/agent-bridge-plugin</module>
+        <module>plugins/h3-local-plugin</module>
     </modules>
 
     <properties>

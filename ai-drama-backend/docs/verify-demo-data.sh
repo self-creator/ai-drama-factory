@@ -93,7 +93,8 @@ hdr "0. 登录"
 curl -s --noproxy '*' -m 10 -X POST "$BASE/api/auth/login" \
   -H 'Content-Type: application/json' \
   --data-binary "@$D/login.body" > "$D/login.json"
-T=$("$PY" -c "import json;print(json.load(open(r'$D/login.json')).get('token',''))" 2>/dev/null)
+T=$("$PY" -c "import json,sys;print(json.load(open(sys.argv[1],encoding='utf-8')).get('token',''))" \
+    "$D/login.json" 2>/dev/null)
 if [ -n "$T" ]; then ok "admin 登录成功"; else bad "admin 登录失败：$(head -c 200 "$D/login.json")"; echo; echo "无法继续，退出"; exit 1; fi
 
 get()  { curl -s --noproxy '*' -m 20 -H "Authorization: Bearer $T" "$BASE$1"; }
@@ -210,8 +211,11 @@ if [ -s "$D/an-ov.json" ]; then
 fi
 want "自有观察每条都带 source 字段（否则编的 ROI 会混进真实画像）" \
      "$(J "0 if (isinstance(d,list) and len(d)>0 and all((r.get('source') or '')!='' for r in d)) else 1" < "$D/own.json")"
+# ★ 这个表达式必须写成一个**完整表达式**：J() 会把它塞进 print(...) 里，
+#   写 `k=...; 0 if ...` 这种带分号的"语句序列"会直接 SyntaxError，
+#   于是取值落空、cond 变成空串，断言**永远失败**（不管数据对不对）。
 want "自有 ROI 的 isMock 与 demoSamples>0 互为充要" \
-     "$(J "k=(d.get('demoSamples') or 0)>0; 0 if bool(d.get('isMock'))==k else 1" < "$D/roi.json")"
+     "$(J "0 if bool(d.get('isMock')) == ((d.get('demoSamples') or 0) > 0) else 1" < "$D/roi.json")"
 
 # ------------------------------------------------------------------ 4. 账本恒等式
 hdr "4. 积分账本恒等式（回溯扣费不许把账做坏）"

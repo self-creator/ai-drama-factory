@@ -36,6 +36,13 @@ public class ModelPriceCatalog {
     private static final String WB_SRC = "https://www.workbuddy.cn/docs/workbuddy/Pricing";
     /** 本地能力的"出处"不是价格页而是干活的那个工具；口径是纯算力、无 API 计费。 */
     private static final String LOCAL_SRC = "https://ffmpeg.org/ffmpeg-filters.html";
+    /**
+     * 本机 MiniMax H3（自部署）的出处：官方模型页 + 本仓可行性报告。
+     *
+     * <p>它的"0 元"不是从价格页抄的，而是**自部署事实**（无 API 计费）；
+     * 真实代价是**墙钟时间**，所以 priceNotes 里必须写明，不能只写个 0 就完事。
+     */
+    private static final String H3_SRC = "https://www.minimax.io/blog/minimax-h3";
 
     private final List<ModelPrice> all = new ArrayList<>();
     /** 按能力维护列表顺序便于阅读；查询时再分组。 */
@@ -46,6 +53,7 @@ public class ModelPriceCatalog {
         loadVolcArk();
         loadWorkBuddy();
         loadLocalMedia();
+        loadH3Local();
         all.forEach(p -> byCapability
                 .computeIfAbsent(p.capability(), k -> new ArrayList<>())
                 .add(p));
@@ -270,14 +278,59 @@ public class ModelPriceCatalog {
                 free ? 0.0 : null, 60, free, true, WB_SRC);
     }
 
+    // ------------------------------------------------------------------ 本机 H3（预演档）
+
+    /**
+     * 本机 MiniMax H3（自部署 ONNX，providerId = {@code h3-local}）。
+     *
+     * <p><b>只登记一条：VideoGenerator。</b> H3 一次调用其实同时产出对白/音效/环境音，
+     * 看似覆盖了 TtsEngine / BgmProvider / SoundFxProvider / LipSyncProcessor 四项 ——
+     * 但那四项**在插件里一个都没注册**，所以这里也一条都不登记。
+     * 理由：本项目的选型是"一工序一能力、一次调用一个 provider"，
+     * 若按能力逐个登记，同一段视频会被**触发 5 次生成**（5 × 38 分钟）。
+     * 音频由"上游满足"的显式声明表达，不靠多登记几条价格来假装覆盖。
+     *
+     * <p><b>★ {@code manualOnly = true}，这是本条目的全部要害。</b>
+     * 它 {@code free=true}、{@code estCostYuanPerCall=0.0}，按 {@code BALANCED} 实算**确实会胜出**
+     * （成本项 0 + 时延项 0.479，小于硅基流动的 0.558）。这不是算法坏了，是它给的诚实答案；
+     * 但"要不要让整条视频产线默认跑每段 38 分钟"是**产品决定**，
+     * 所以显式排除在自动候选之外，而不是改公式或改标记去骗过算法。
+     *
+     * <p><b>★ providerId 必须是 {@code h3-local}，绝不能写成 {@code local-h3}。</b>
+     * {@code DramaKernel.refreshBaseline} 把"providerId 以 local 开头"判定为**本地免密能力**
+     * 并优先提升为基线路由 —— 一旦命中该前缀，H3 会变成 VIDEO 工序的默认 provider，
+     * 整条产线在无人察觉的情况下每段等 38 分钟。这个前缀差别由门禁断言守住。
+     */
+    private void loadH3Local() {
+        String p = "h3-local";
+        String n = "本机 MiniMax H3";
+        add(p, n, "VideoGenerator", "minimax-h3-ref2va-onnx", "MiniMax H3（本机预演档 360p）",
+                "0 元/段",
+                "自部署 ONNX 权重，无 API 计费 ⇒ 折算 0 元；真实代价是**墙钟时间**："
+                        + "实测 18 条 15 秒档中位 37.6 分钟（2256 秒），区间 2050–2920 秒。"
+                        + "输出 640×360、内部由 17 段拼接而成（本机 README 自陈接缝会跳变、"
+                        + "且首尾参考只作用于最外侧段），故定位为**付费前预演/抽检**，不作正式出片。"
+                        + "只可手动指定，不参与自动选型。",
+                0.0, 2256, true, true, H3_SRC, true);
+    }
+
     // ------------------------------------------------------------------ 查询
 
     private void add(String providerId, String providerName, String capability,
                      String modelId, String modelName, String priceYuan, String priceNotes,
                      Double estCost, Integer latency, boolean free, boolean directCallable,
                      String sourceUrl) {
+        add(providerId, providerName, capability, modelId, modelName, priceYuan, priceNotes,
+                estCost, latency, free, directCallable, sourceUrl, false);
+    }
+
+    /** 同 {@link #add}，但可标记 {@code manualOnly}（不参与自动选型，只可手动指定）。 */
+    private void add(String providerId, String providerName, String capability,
+                     String modelId, String modelName, String priceYuan, String priceNotes,
+                     Double estCost, Integer latency, boolean free, boolean directCallable,
+                     String sourceUrl, boolean manualOnly) {
         all.add(new ModelPrice(providerId, providerName, capability, modelId, modelName,
-                priceYuan, priceNotes, estCost, latency, free, directCallable, sourceUrl));
+                priceYuan, priceNotes, estCost, latency, free, directCallable, sourceUrl, manualOnly));
     }
 
     public List<ModelPrice> all() {
@@ -309,11 +362,47 @@ public class ModelPriceCatalog {
         return byCapability.getOrDefault(capability, List.of());
     }
 
-    /** 参与选型的候选：可直连 + 价格有出处 + 能力匹配。 */
+    /** 可调用的候选：可直连 + 价格有出处 + 能力匹配（**含**只可手动指定的条目）。 */
     public List<ModelPrice> selectableFor(String capability) {
         return forCapability(capability).stream()
                 .filter(ModelPrice::selectable)
                 .toList();
+    }
+
+    /**
+     * 可进**自动**候选的条目 = {@link #selectableFor} 去掉 {@code manualOnly}。
+     *
+     * <p>选型器用它；{@link #selectableFor} 仍保留给"这个能力到底有几个能用的实现"这类查询，
+     * 因为手动指定与自检都应当看得见 manualOnly 的条目。
+     */
+    public List<ModelPrice> autoSelectableFor(String capability) {
+        return forCapability(capability).stream()
+                .filter(ModelPrice::autoSelectable)
+                .toList();
+    }
+
+    /** 该能力下**只可手动指定**的条目（选型器要如实列出它们，而不是静默丢弃）。 */
+    public List<ModelPrice> manualOnlyFor(String capability) {
+        return forCapability(capability).stream()
+                .filter(p -> p.selectable() && p.manualOnly())
+                .toList();
+    }
+
+    /**
+     * 该 provider 在该能力下是不是"只可手动指定"。
+     *
+     * <p>★ 与 {@link #manualOnlyFor} 的差别是**故意**的：这里**不看 {@code selectable()}**。
+     * 两者回答的不是同一个问题 ——
+     * {@code manualOnlyFor} 问的是"哪些条目可以列进方案里当手动选项"（那么它得先真的可调用）；
+     * 这里问的是"这个 provider 允不允许被自动路由/基线选中"，
+     * 而"价格出处缺失"和"不许自动路由"是两个独立事实，不能因为前者就放开后者。
+     *
+     * <p>内核 {@code DramaKernel.refreshBaseline} 用这个方法把 manualOnly 的 provider
+     * 挡在基线之外（否则把它写进 {@code available-providers} 就会静默变成默认路由）。
+     */
+    public boolean isManualOnly(String capability, String providerId) {
+        return forCapability(capability).stream()
+                .anyMatch(p -> p.manualOnly() && p.providerId().equalsIgnoreCase(providerId));
     }
 
     public List<String> providers() {

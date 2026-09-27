@@ -26,6 +26,13 @@ package com.drama.server.model;
  *                            走本项目的 Agent 交接通道（providerId 同为 workbuddy）。
  *                            通道没实现的能力不算可调用——把调不动的东西排进方案是骗人。
  * @param sourceUrl           价格出处 URL
+ * @param manualOnly          **只可手动指定**，不参与自动选型。用于"能用但按项目纪律不该被自动选中"
+ *                            的 provider——典型是本机的 MiniMax H3 预演档：免费(0 元)但单段 42 分钟，
+ *                            任何"成本优先/均衡"策略都会选它（那是算法给的诚实答案，不是 bug），
+ *                            于是必须由**产品决定**显式排除，而不是靠调公式或改标记去骗过算法。
+ *                            <p>它**不是** {@code directCallable=false}：后者语义是"调不动"，
+ *                            而 manualOnly 的条目**完全能调到**、也**仍出现在目录与自检里**，
+ *                            只是不进自动候选。两者混用会让"调不动"和"不想自动选"无法分辨。
  */
 public record ModelPrice(
         String providerId,
@@ -39,8 +46,23 @@ public record ModelPrice(
         Integer estLatencySec,
         boolean free,
         boolean directCallable,
-        String sourceUrl
+        String sourceUrl,
+        boolean manualOnly
 ) {
+
+    /**
+     * 兼容构造：不传 {@code manualOnly} 时默认**参与**自动选型（保持既有行为）。
+     *
+     * <p>保留它是为了不让"新增一个维度"变成"改一遍所有登记点"——
+     * 目录里有几十条，绝大多数本就该参与自动选型。
+     */
+    public ModelPrice(String providerId, String providerName, String capability, String modelId,
+                      String modelName, String priceYuan, String priceNotes,
+                      Double estCostYuanPerCall, Integer estLatencySec, boolean free,
+                      boolean directCallable, String sourceUrl) {
+        this(providerId, providerName, capability, modelId, modelName, priceYuan, priceNotes,
+                estCostYuanPerCall, estLatencySec, free, directCallable, sourceUrl, false);
+    }
 
     /** 成本未知的排序键 —— 沉底（1e9 元/次，任何真实单价都够不着）。 */
     public static final double COST_UNKNOWN = 1e9;
@@ -118,5 +140,26 @@ public record ModelPrice(
      */
     public boolean selectable() {
         return directCallable && sourceUrl != null && !sourceUrl.isBlank();
+    }
+
+    /**
+     * "可以进**自动**候选"= {@link #selectable()} 且不是 {@link #manualOnly()}。
+     *
+     * <p>★ 为什么要在 {@code selectable()} 之外再分一层：这是两个不同的问题。
+     * <ul>
+     *   <li>{@code selectable()} —— <b>能力问题</b>："这东西调得动吗、价格有出处吗"。
+     *       答案为否的条目（如火山方舟没实现的 TTS）根本不该进候选。</li>
+     *   <li>{@code autoSelectable()} —— <b>意志问题</b>："我们允不允许它被自动选中"。
+     *       答案为否的条目**调得动、也该出现在目录里**（用户可能就想手选它），
+     *       只是不参与"替用户做决定"的那一步。</li>
+     * </ul>
+     *
+     * <p>本机 H3 正是后者的第一个实例：{@code free=true}、{@code estCostYuanPerCall=0.0}、
+     * 时延 2549 秒。按 {@code BALANCED} 实算它**确实会胜出**（成本项 0 + 时延项 0.479，
+     * 小于硅基流动的 0.558）——那是算法在既有维度上给出的诚实答案，
+     * 而"要不要让整条视频产线默认跑每段 42 分钟"是**产品决定**，不该靠篡改公式来表达。
+     */
+    public boolean autoSelectable() {
+        return selectable() && !manualOnly;
     }
 }

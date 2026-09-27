@@ -57,7 +57,16 @@ public class ModelSelector {
      */
     public Selection select(String capability, ModelStrategy strategy, List<String> allowedProviders,
                             int maxLatencySec) {
-        List<ModelPrice> selectable = catalog.selectableFor(capability).stream()
+        // ★ 用 autoSelectableFor 而非 selectableFor：manualOnly 的条目（如本机 H3 预演档）
+        //   调得动、也在目录里，但不该由算法替用户决定"要不要让整条产线跑它"。
+        //   它们是**意志问题**，不是**能力问题**，所以在这里被排除、并单独如实列出。
+        List<ModelPrice> selectable = catalog.autoSelectableFor(capability).stream()
+                .filter(p -> allowedProviders == null || allowedProviders.isEmpty()
+                        || allowedProviders.contains(p.providerId()))
+                .toList();
+
+        // 只可手动指定的条目：如实列出来，别让"自动选型为什么没考虑它"变成谜。
+        List<ModelPrice> manualOnly = catalog.manualOnlyFor(capability).stream()
                 .filter(p -> allowedProviders == null || allowedProviders.isEmpty()
                         || allowedProviders.contains(p.providerId()))
                 .toList();
@@ -71,7 +80,11 @@ public class ModelSelector {
 
         if (candidates.isEmpty()) {
             String why;
-            if (selectable.isEmpty()) {
+            if (selectable.isEmpty() && !manualOnly.isEmpty()) {
+                why = "该能力只有**只可手动指定**的条目（"
+                        + manualOnly.stream().map(ModelPrice::modelName).toList()
+                        + "）：它们不参与自动选型，需要时请在剧目详情页显式指定";
+            } else if (selectable.isEmpty()) {
                 why = "该能力在允许的平台（" + allowedProviders + "）里没有可直连的候选，保持当前路由不变";
             } else {
                 why = "该能力的候选全部超过时延闸门（" + maxLatencySec + " 秒／次）："
@@ -80,7 +93,7 @@ public class ModelSelector {
                                 .toList()
                         + "，保持当前路由不变。放宽闸门，或在「模型配置」里手动指定该 provider";
             }
-            return new Selection(capability, strategy, null, why, List.of(), excluded);
+            return new Selection(capability, strategy, null, why, List.of(), excluded, manualOnly);
         }
 
         ModelPrice winner = switch (strategy) {
@@ -112,7 +125,7 @@ public class ModelSelector {
                 .toList();
 
         return new Selection(capability, strategy, winner,
-                reason(winner, strategy, candidates), scored, excluded);
+                reason(winner, strategy, candidates), scored, excluded, manualOnly);
     }
 
     /** 时延闸门：没开闸门（{@code <=0}）一律放行；开了就要求时延已知且不超标。 */
@@ -207,6 +220,7 @@ public class ModelSelector {
                                     List<String> allowedProviders, int maxLatencySec) {
         List<Map<String, Object>> items = new ArrayList<>();
         int excludedTotal = 0;
+        int manualOnlyTotal = 0;
         for (String cap : capabilities) {
             Selection s = select(cap, strategy, allowedProviders, maxLatencySec);
             Map<String, Object> item = new LinkedHashMap<>();
@@ -226,6 +240,20 @@ public class ModelSelector {
                     })
                     .toList());
             excludedTotal += s.excludedByLatency().size();
+            item.put("manualOnly", s.manualOnly().stream()
+                    .map(p -> {
+                        Map<String, Object> m = new LinkedHashMap<>();
+                        m.put("providerId", p.providerId());
+                        m.put("modelId", p.modelId());
+                        m.put("modelName", p.modelName());
+                        m.put("estimatedCostYuan", p.estCostYuanPerCall());
+                        m.put("estimatedLatencySec", p.latencyKey());
+                        m.put("reason", "标记为只可手动指定，不参与自动选型"
+                                + "（调得动、也在目录里；需要时在剧目详情页显式指定）");
+                        return m;
+                    })
+                    .toList());
+            manualOnlyTotal += s.manualOnly().size();
             if (s.winner() == null) {
                 item.put("providerId", null);
                 item.put("modelId", null);
@@ -277,6 +305,10 @@ public class ModelSelector {
         out.put("dominantShare", total > 0 ? Math.round(dominantCost / total * 100) + "%" : "0%");
         out.put("latencyGateSec", maxLatencySec > 0 ? maxLatencySec : null);
         out.put("excludedByLatencyCount", excludedTotal);
+        out.put("manualOnlyCount", manualOnlyTotal);
+        out.put("manualOnlyNote", "标记为「只可手动指定」的条目：调得动、也在目录里，"
+                + "但不参与自动选型。与「超过时延闸门」是两回事 —— "
+                + "后者放宽闸门就能自动选，前者调多大都没用，只能手动指定。");
         out.put("latencyGateNote", maxLatencySec > 0
                 ? "已开时延闸门 " + maxLatencySec + " 秒/次：超限条目未进自动候选，但仍在目录里、仍可手动指定"
                 : "未设时延闸门（保持默认）。可加 maxLatencySec=… 先看'只在 N 秒内选'会得到什么方案");
@@ -300,9 +332,16 @@ public class ModelSelector {
      *                          让"为什么是它"可以被外部核对，而不是只能听一句结论。
      * @param excludedByLatency 被时延闸门挡在自动候选之外的条目（**不是静默丢弃**：
      *                          它们仍在目录里、仍可手动指定，这里如实列出）
+     * @param manualOnly        被 {@code manualOnly} 标记挡在自动候选之外的条目。
+     *                          与 {@code excludedByLatency} 分开列，因为**原因不同**：
+     *                          前者是"太慢、超过你设的闸门"（可调闸门放行），
+     *                          后者是"按项目纪律就不许自动选"（只能手动指定）。
+     *                          两类混在一个列表里，会让人以为"调大闸门就能自动选"，
+     *                          而事实是调多大都没用 —— 这正是要如实区分的原因。
      */
     public record Selection(String capability, ModelStrategy strategy, ModelPrice winner, String reason,
-                            List<Scored> candidates, List<ModelPrice> excludedByLatency) {
+                            List<Scored> candidates, List<ModelPrice> excludedByLatency,
+                            List<ModelPrice> manualOnly) {
     }
 
     /**

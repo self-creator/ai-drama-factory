@@ -194,4 +194,81 @@ class ModelSelectorTest {
         assertTrue(byCost.costRankKey() <= byTime.costRankKey(),
                 "成本优先不该比时间优先更贵");
     }
+
+    // ------------------------------------------------------------------ 6. ★ 只可手动指定（manualOnly）
+
+    /**
+     * {@code h3-local}（本机 MiniMax H3 预演档）的 providerId 在单测里也要钉住。
+     *
+     * <p>★ 这里守的是一个**只会在运行期发作、编译期完全静默**的坑：
+     * {@code DramaKernel.isLocal} 的判据是 {@code providerId.toLowerCase().startsWith("local")}，
+     * 命中即被视为"本地免密能力"而**不受白名单约束**地提升为基线路由。
+     * 所以它一旦被写成 {@code local-h3}，VIDEO 工序的默认 provider 就会变成它
+     * —— 一次误跑就是几十分钟的本机任务，而所有接口都是 200。
+     */
+    @Test
+    @DisplayName("★ h3-local 的 providerId 不得以 local 开头（否则会被内核误判为免密基线）")
+    void h3ProviderIdMustNotLookLikeLocalCapability() {
+        String id = "h3-local";
+        assertFalse(id.toLowerCase().startsWith("local"),
+                "providerId 一旦以 local 开头，DramaKernel.isLocal 会把它提升为不受白名单约束的基线路由");
+        assertTrue(catalog.forCapability("VideoGenerator").stream()
+                        .anyMatch(p -> p.providerId().equals(id)),
+                "价格目录里必须有 h3-local 的 VideoGenerator 条目");
+    }
+
+    @Test
+    @DisplayName("★ manualOnly：免费且最便宜，也不许被四种策略中的任何一种自动选中")
+    void manualOnlyIsNeverAutoSelected() {
+        // 白名单里**故意带上它**，而且它折算成本 0 元、比硅基流动(6 元)便宜得多 ——
+        // 也就是说：如果 manualOnly 没生效，COST_FIRST 一定会选它。
+        List<String> allowed = List.of("silflow", "volc-ark", "h3-local");
+
+        for (ModelStrategy st : ModelStrategy.values()) {
+            ModelSelector.Selection s = selector.select("VideoGenerator", st, allowed);
+            assertNotNull(s.winner(), st + " 应能选出候选（硅基流动在场）");
+            assertNotEquals("h3-local", s.winner().providerId(),
+                    st + " 竟自动选中 h3-local —— manualOnly 没生效；它成本 0 元、时延 2256 秒，"
+                            + "任何按价格或均衡排序的策略都会把它排在前面");
+            assertTrue(s.candidates().stream().noneMatch(c -> "h3-local".equals(c.providerId())),
+                    st + " 的候选明细里不该出现 manualOnly 的条目");
+        }
+
+        // 但要**如实列出来**，不能静默消失（否则"为什么没考虑它"就变成谜）
+        ModelSelector.Selection s = selector.select("VideoGenerator", ModelStrategy.BALANCED, allowed);
+        assertEquals(List.of("h3-local"), s.manualOnly().stream().map(ModelPrice::providerId).toList(),
+                "manualOnly 的条目必须在结果里单独列出");
+        assertTrue(s.manualOnly().stream().allMatch(ModelPrice::manualOnly));
+        // 与"被时延闸门挡下"分开列：原因不同（一个是意志，一个是资格），混在一起会误导
+        assertTrue(s.excludedByLatency().isEmpty(), "没有开闸门时不该有人因时延被挡下");
+    }
+
+    @Test
+    @DisplayName("★ 该能力只有 manualOnly 条目时：如实说'只可手动指定'，而不是硬塞一个进来")
+    void onlyManualOnlyCandidatesExplainsItself() {
+        ModelSelector.Selection s = selector.select("VideoGenerator", ModelStrategy.BALANCED,
+                List.of("mock", "h3-local"));
+        assertNull(s.winner(), "没有自动候选时必须无胜者，不能从目录外硬塞");
+        assertTrue(s.reason().contains("只可手动指定"),
+                "理由要说清是'只可手动指定'，而不是含糊的'没有可用候选'：" + s.reason());
+        assertFalse(s.manualOnly().isEmpty(), "同时要把这些条目列出来");
+    }
+
+    @Test
+    @DisplayName("selectable（调得动吗）与 autoSelectable（允许自动选吗）必须分开")
+    void selectableAndAutoSelectableAreDifferentQuestions() {
+        List<ModelPrice> selectable = catalog.selectableFor("VideoGenerator");
+        List<ModelPrice> auto = catalog.autoSelectableFor("VideoGenerator");
+
+        assertTrue(selectable.stream().anyMatch(p -> "h3-local".equals(p.providerId())),
+                "h3-local 是可调用的（directCallable + 有出处），所以 selectableFor 必须看得见它");
+        assertTrue(auto.stream().noneMatch(p -> "h3-local".equals(p.providerId())),
+                "但它不许进自动候选");
+        assertTrue(auto.size() < selectable.size(), "两个集合必须真的不同，否则这个区分是摆设");
+
+        // isManualOnly 不看 selectable()：一个 provider 不会因为"价格出处缺失"就获得自动路由资格
+        assertTrue(catalog.isManualOnly("VideoGenerator", "h3-local"));
+        assertFalse(catalog.isManualOnly("VideoGenerator", "silflow"));
+        assertFalse(catalog.isManualOnly("VideoGenerator", "不存在的 provider"));
+    }
 }

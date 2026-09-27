@@ -121,6 +121,13 @@ bash docs/start-workbuddy.sh          # demo schema + --drama.model.provider=wor
 > 等不到就**显式 FAILED**，绝不静默回落 mock。详见
 > [`docs/WorkBuddy交接通道.md`](ai-drama-backend/docs/WorkBuddy交接通道.md)。
 
+> **本机 MiniMax H3（`h3-local`，预演档）**：本机自部署的 H3 权重也能当 VIDEO 工序的一个 provider，
+> 但它被登记为 **「只可手动指定」** —— 不参与任何自动选型，也**不许**成为基线路由。
+> 原因是实测数据而不是主观判断：**单段 15 秒中位 37.6 分钟**、输出仅 **640×360**、
+> 且一条 15 秒内部由 **17 个独立片段拼接**（接缝会跳变）。它的价值是"**花 0 元先看一眼运镜/节奏对不对**"，
+> 不是"替代付费平台出正式镜头"。
+> 详见 [`docs/MiniMaxH3接入可行性报告.md`](ai-drama-backend/docs/MiniMaxH3接入可行性报告.md) §6.5.2。
+
 ## 文档
 
 | 文档 | 内容 |
@@ -129,6 +136,7 @@ bash docs/start-workbuddy.sh          # demo schema + --drama.model.provider=wor
 | [`ai-drama-frontend/README.md`](ai-drama-frontend/README.md) | 15 个页面清单（一条龙分组）、路由守卫、中文化约定、前端侧门禁 |
 | [`ai-drama-backend/docs/演示环境.md`](ai-drama-backend/docs/演示环境.md) | 三个档位（默认 / demo / WorkBuddy）起停与验证脚本用法 |
 | [`ai-drama-backend/docs/WorkBuddy交接通道.md`](ai-drama-backend/docs/WorkBuddy交接通道.md) | 工序→模型全景盘点、交接通道原理、**最简测试方案** |
+| [`ai-drama-backend/docs/MiniMaxH3接入可行性报告.md`](ai-drama-backend/docs/MiniMaxH3接入可行性报告.md) | 本机 MiniMax H3 的**生产级批量能力评估**（23 条产物实测）与**三层嵌套接入方案**；§6.5.2 是已落地部分 |
 
 ## 验证脚本
 
@@ -143,9 +151,15 @@ bash   docs/verify-json-serialization.sh  # Json 对 record 的序列化（纯 J
 bash   docs/verify-workbuddy-bridge.sh     # WorkBuddy 交接通道 33 项（需先 start-workbuddy.sh）
 bash   docs/verify-market-radar.sh         # 市场雷达 30 项：采集/落库/雷达诚实性 + 筛选必须生效
 bash   docs/verify-demo-data.sh            # ★ 每个页面的核心接口都必须有数据；模拟数据必须可辨认
+bash   docs/verify-model-selector.sh       # 选型器：目录不虚标 + 时延不饱和 + 闸门/apply 如实上报
+bash   docs/verify-h3-local.sh             # ★ 本机 MiniMax H3「预演档」：只可手动指定 + 基线不被劫持（18 项）
 bash   docs/verify-regression-sweep.sh     # 零成本：provider=mock 串跑 11 项门禁
 bash   docs/verify-all.sh          # 一把梭
 ```
+
+> `verify-h3-local.sh` 会**自己拉起一个 8081 专用实例**（主实例保持 demo 档），跑完自己收掉；
+> 它**不触发任何生成任务**（自检只读队列）。用法与反打：
+> `bash docs/verify-h3-local.sh` / `bash docs/verify-h3-local.sh --falsify`（反打必须变红）。
 
 前端侧另有一个不依赖后端的静态门禁：
 

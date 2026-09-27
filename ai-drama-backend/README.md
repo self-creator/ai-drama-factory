@@ -19,7 +19,7 @@ Java 21 + Spring Boot 3.3 + **PF4J 插件容器 + Cordis 响应式内核** + 事
 │  │ DramaKernel：能力＝响应式 coeffect（provider 撤走→drain）│ │
 │  └───────────────────────────────────────────────────────┘  │
 │  PluginRegistry（PF4J JarPluginManager）                    │
-│      └── ./plugins/*.jar 热插拔（10 个插件）                 │
+│      └── ./plugins/*.jar 热插拔（11 个插件）                 │
 └─────────────────────┬──────────────────────────────────────┘
                       │ 只依赖 drama-plugin-api SPI
    ┌──────────┬───────┴────────┬───────────────┬─────────────┐
@@ -31,6 +31,7 @@ Java 21 + Spring Boot 3.3 + **PF4J 插件容器 + Cordis 响应式内核** + 事
                                               + mock-analytics-plugin（模拟指标回传）
                                               + local-media-plugin（本地：BGM/字幕/技术质检）
                                               + agent-bridge-plugin（WorkBuddy 交接通道）
+                                              + h3-local-plugin（本机 MiniMax H3 预演档，只可手动指定）
 ```
 
 - **插件化**：所有 AI 能力（编剧、合规、角色、分镜、文生图、图生视频、TTS、配乐、字幕、合成）都是插件。
@@ -43,15 +44,21 @@ Java 21 + Spring Boot 3.3 + **PF4J 插件容器 + Cordis 响应式内核** + 事
 - **计费域刻意不进插件体系**（`com.drama.server.billing` + 7 张 `billing_*` 表）：它是平台自身的商业模式，
   不该能被"摘掉一个插件"就给摘没了。
 
-## 模型层：三家平台 · 价格目录 · 智能选型
+## 模型层：三家平台 + 一个本地预演档 · 价格目录 · 智能选型
 
-已实际接入三家（口径完全不同，见 `/api/models/catalog` 的 `priceNotes`）：
+已实际接入三家**平台**（口径完全不同，见 `/api/models/catalog` 的 `priceNotes`）：
 
 | 平台 | providerId | 计价口径 | 可直连 |
 |---|---|---|---|
 | 硅基流动 | `silflow` | 元/百万 token、元/张、元/**段**（视频，实测 `Wan2.2-I2V-A14B` = 2 元/段）、元/千字符（TTS） | ✅ HTTP 直连 |
 | 火山方舟 | `volc-ark` | 元/百万 token（按输入长度分档）、元/张、视频按分辨率+时长折算 | ✅ HTTP 直连（TTS 需另配 key，故未实现） |
 | WorkBuddy | `workbuddy` | **积分倍率**（x0.00 ~ x1.62），官方不公开倍率换多少钱 | ⚠️ 无第三方端点 ⇒ 走本项目自己的 **Agent 交接通道** |
+
+另有一个**不算平台**的本地档（自部署权重，无 API 计费）：
+
+| 本地档 | providerId | 代价 | 定位 |
+|---|---|---|---|
+| 本机 MiniMax H3 | `h3-local` | **墙钟时间**（单段 15 秒中位 **37.6 分钟**），输出仅 640×360 | **只可手动指定**：付费前预演/抽检，不作正式出片 |
 
 **WorkBuddy 是唯一一个"不能直连、但确实接进来了"的平台。**
 它的模型调用走客户端 SDK + 同源校验、官方也禁止自建 BFF 转调，所以 `agent-bridge` 插件
@@ -66,7 +73,7 @@ WorkBuddy 目录里**没有任何视频 / TTS / 音乐模型** —— 剩下几�
 > 通道实现了哪个能力，哪个能力才算可调用。把不可调用的东西排进方案是骗人。
 
 **为什么需要"折算"**：三家的单位根本不可比（`元/个` vs `元/百万 token` vs `倍率`）。
-`ModelPriceCatalog`（三家平台 + 一组本地能力 · 37 条 · 缺失 `sourceUrl` 0 条）把每条价格折算成一个标量
+`ModelPriceCatalog`（三家平台 + 一组本地能力 · 38 条 · 缺失 `sourceUrl` 0 条）把每条价格折算成一个标量
 `estCostYuanPerCall`（一次调用约多少钱，按本项目典型用量），
 **只有它参与成本排序**；官方原样单价保留在 `priceYuan` 字段做溯源，且**每条都带 `sourceUrl`**（不接受"凭记忆写数字"）。
 WorkBuddy 的 `estCostYuanPerCall` 除 **x0.00 免费档记为 `0.0`**（0 倍率换算就是 0 元，不是猜的）外**一律留空**——
@@ -104,6 +111,35 @@ WorkBuddy 的 `estCostYuanPerCall` 除 **x0.00 免费档记为 `0.0`**（0 倍�
 默认闸门由 `drama.model.auto-max-latency-sec` 决定，**默认 0 = 不设闸门**——
 现有最慢条目是硅基流动图生视频（1800 秒 = 30 分钟），它是正式产线的正常成员，
 一刀切的默认闸门会把它也挡掉，那不是修缺陷而是制造新缺陷。
+
+**"只可手动指定"（`manualOnly`）—— 和闸门是**两件不同的事**，必须分开：**
+
+| | 回答的问题 | 怎么才能让它被自动选中 |
+|---|---|---|
+| 时延闸门 `maxLatencySec` | **资格**：慢得能不能接受 | 放宽闸门就行 |
+| `manualOnly` | **意志**：允不允许算法替用户决定 | **调多大都没用，只能手动指定** |
+
+所以 `/select` 与 `/plan` 把它们**分两个列表**报（`excludedByLatency` / `manualOnly`），
+且当某能力**只剩** manualOnly 条目时，理由明说 **「该能力只有只可手动指定的条目」**，
+而不是含糊的"没有可用候选"——后者会让人以为"没配好"，实际是"能调、但不让算法替你决定"。
+
+判定上三件事分开（都收口在 `ModelPriceCatalog`）：
+
+```
+selectableFor()      可调用：directCallable && sourceUrl 非空          ← "调得动吗"
+autoSelectableFor()  = selectable() && !manualOnly                     ← "允许自动选吗"
+isManualOnly(cap)    ★ 不看 selectable()，只问"有没有被标 manualOnly"  ← 基线选路用
+```
+
+> ★ `isManualOnly` **故意不看 `selectable()`**：一个 provider 不会因为"价格出处缺失"就获得自动路由资格，
+> 两件事不能耦合。
+
+> ★★ **`DramaKernel.refreshBaseline` 也必须跳过 `manualOnly`**（第 2/3/5 档优先级）。
+> 否则会出现这种静默事故：把 `h3-local` 写进 `--drama.model.available-providers` 后，
+> 它成了白名单里唯一的非 mock ⇒ **直接变成 VIDEO 工序的默认路由**；接口全绿、`/coverage` 一声不吭，
+> **下一次谁跑演示链路就真的提交一个 38 分钟的本机生成任务**。
+> 白名单表达的是"这些平台可以参与"，不是"用这一个" —— 后者必须走 `--drama.model.provider=X`（第 1 档，显式意图）。
+> 反打取证：临时去掉该过滤 → `active=h3-local`；恢复 → `active=mock-media`（门禁 §4 钉住）。
 
 **四种策略**：`COST_FIRST 成本优先` / `TIME_FIRST 时间优先` / `QUALITY_FIRST 质量优先` / `BALANCED 均衡`。
 
@@ -828,6 +864,47 @@ double latPart = Math.min(p.latencyKey() == Integer.MAX_VALUE ? 60 : p.latencyKe
 - **门禁**：`docs/verify-demo-data.sh` —— 断言「每个页面的核心接口都必须有数据」+「模拟数据必须可辨认」
   +「账本恒等式」+「幂等（连跑两次不叠加）」+ 负例；带 `--falsify` 反打模式（把全部正例反转，必须变红）。
 
+### 2.14 ★ "新字段只生效一半"：`manualOnly` 挡得住选型器，挡不住基线
+
+**形态**：往价格目录里加一个新语义字段，只在**一条**消费链路上接上，另一条链路照旧。
+于是这个字段"看起来在工作"（选型器那边确实生效、单测全绿），但**它没覆盖到的那个入口会绕过去**。
+
+**具体**：为了把本机 H3 登记成"只可手动指定"，加了 `ModelPrice.manualOnly`，
+并在 `ModelSelector.select()` 里改用 `autoSelectableFor()`。选型器这一侧是干净的：
+四种策略都不再选它（它折算成本 0 元，是全场最便宜的，没这道闸门 `COST_FIRST` 必选它）。
+
+**但"能不能被自动选中"有第二个入口 —— 启动态基线。**
+`DramaKernel.refreshBaseline` 的第 2 档优先级是「白名单里的非 mock（order 最小者）」，
+**它完全不知道 `manualOnly` 这回事**。后果链条：
+
+```
+把 h3-local 写进 --drama.model.available-providers
+  → 它是白名单里唯一的非 mock          （silflow/volc-ark 没写进去）
+  → 第 2 档命中 ⇒ 成为 VIDEO 的启动态基线
+  → 接口全绿、/coverage 一声不吭
+  → 下一次谁跑一遍演示链路，就真的提交一个 38 分钟的本机生成任务
+```
+
+**证据（同一天反打取到的，不是推理）**：把 `autoRoutable()` 的过滤临时去掉重新打包 →
+
+```
+VideoGenerator active = h3-local      ← 陷阱复现（本机实测）
+恢复过滤后 → mock-media
+```
+
+**修法**：基线选路的第 2/3/5 档一律跳过 `manualOnly`（`DramaKernel.autoRoutable`），
+**只有第 1 档 `--drama.model.provider=X` 不受约束** —— 那是**显式意图**，与"白名单说这些平台可以参与"是两回事。
+
+**这类病与 §2.11 / §2.12 同源**：都是"参数声明了，但某个入口静默不认"。
+所以规矩是 ——
+**新增一个影响路由语义的字段时，必须把"所有会决定路由的入口"列一张表逐个确认**，
+本项目目前共两处：`ModelSelector`（自动选型）与 `DramaKernel.refreshBaseline`（启动态基线）。
+两处都要有门禁；**只有一处有门禁的字段，等于只装了一半的闸门**。
+
+> 顺带同源的一条：`promptOf()` 之外的失败信息里 `e.getMessage()` 对连接异常**就是 null**，
+> 于是自检报「H3 WebUI 不可达：null」——报了错但等于没说。已统一走 `H3Client.describe()`，
+> 消息为空时退到异常类名（现在显示 `ConnectException`），并由门禁断言"失败信息里不许出现裸 null"。
+
 ## 三、体验层：用户看得见的问题
 
 ### 3.1 导出成片 404
@@ -935,7 +1012,9 @@ NODE_PATH=<node_modules> node docs/ui-plan-picker.mjs   # 真浏览器点一遍�
 
 ```bash
 mvn -o -pl drama-server -am test -Dtest=ModelSelectorTest -Dsurefire.failIfNoSpecifiedTests=false
-                                     # 7 项单测：不饱和 / 无 free 特权 / 目录不变量 / 闸门 / 策略差异
+                                     # 11 项单测：不饱和 / 无 free 特权 / 目录不变量 / 闸门 / 策略差异
+                                     # + ★ manualOnly：0 元最便宜也不许被四种策略自动选中
+                                     # + ★ h3-local 的 providerId 不得以 local 开头（内核 isLocal 前缀陷阱）
 bash docs/verify-model-selector.sh   # 21 项：★ directCallable 与内核实际注册 provider 交叉核对（抓虚标）
 bash docs/verify-model-override.sh   # 21 项：手动切换 + 连通性自检（probe 探的是指定对象）
 ```
@@ -973,6 +1052,21 @@ bash docs/verify-demo-data.sh --falsify   # 反打：反转全部正例，必须
 > 之前 9 个空接口躺了很久没被发现，就是因为**没有任何一条断言要求它们有数据** ——
 > 覆盖度门禁只看"能力有没有 provider"，端到端门禁只看"流水线能不能跑完"，
 > 谁都不看"这个接口对用户来说是不是一片空白"。
+
+本机 H3 预演档域（**零成本、绝不触发任何生成**；与 §2.14 配套）：
+
+```bash
+bash docs/verify-h3-local.sh           # 18 项：只注册 1 个 SPI + 目录字段自洽
+                                       #   + ★ 四策略都不选中它（它 0 元最便宜，没 manualOnly 必被选中）
+                                       #   + ★★ 基线不被劫持（白名单里只有它一个非 mock，active 仍须 mock-media）
+                                       #   + 手动指定真的可用 → 撤销回基线 + probe 只读（用耗时把"自检"与"生成"钉开）
+bash docs/verify-h3-local.sh --falsify # 反打必须变红（实测 PASS=0 / FAIL=18）
+```
+
+> ★ 该脚本**自己拉起一个 8081 专用实例**（分两段白名单）跑完自己收掉，主实例保持 demo 档。
+> 里面有两个**哨兵**断言必须留着：① 专用实例装载的插件数 > 0 —— 否则 plugins-dir 一错、
+> 内核登记 0 个 provider，"没有自动候选""active 不是 h3-local"会**平凡成立、一路假绿**；
+> ② probe 的失败信息里不许出现裸的 `null`（"报了错但等于没说"）。
 
 前端侧（**零成本**，纯静态读路由表与组件源码，不需要起服务；与「一条龙」改造配套）：
 

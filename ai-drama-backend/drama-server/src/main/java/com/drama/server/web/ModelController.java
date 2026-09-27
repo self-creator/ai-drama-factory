@@ -168,6 +168,7 @@ public class ModelController {
         out.put("reason", s.reason());
         out.put("candidates", s.candidates());
         out.put("excludedByLatency", s.excludedByLatency());
+        out.put("manualOnly", s.manualOnly());
         return out;
     }
 }

@@ -3,6 +3,7 @@ package com.drama.server.kernel;
 import com.drama.plugin.api.Capability;
 import com.drama.plugin.api.PluginContext;
 import com.drama.plugin.api.StageKey;
+import com.drama.server.model.ModelPriceCatalog;
 import io.cordis4j.core.Context;
 import io.cordis4j.core.Contexts;
 import io.cordis4j.core.Disposable;
@@ -45,6 +46,14 @@ public class DramaKernel {
     private static final Logger log = LoggerFactory.getLogger(DramaKernel.class);
 
     private final CapabilityCatalog catalog;
+    /**
+     * 价格目录在这里的用途**只有一个**：读出"只可手动指定"（{@code manualOnly}）的条目，
+     * 把它们挡在基线之外。见 {@link #manualOnly}。
+     *
+     * <p>依赖方向是安全的：{@link ModelPriceCatalog} 是无依赖的纯数据类（全部数据在构造函数里写死），
+     * 不会反向依赖内核，不构成环。
+     */
+    private final ModelPriceCatalog priceCatalog;
     private final Context root;
 
     /**
@@ -66,8 +75,9 @@ public class DramaKernel {
     /** 启动态路由快照：reset 时回到它，而不是"清空⇒静默回落 mock"（README 设计取舍 2）。 */
     private final Map<Capability, String> baseline = new ConcurrentHashMap<>();
 
-    public DramaKernel(CapabilityCatalog catalog) {
+    public DramaKernel(CapabilityCatalog catalog, ModelPriceCatalog priceCatalog) {
         this.catalog = catalog;
+        this.priceCatalog = priceCatalog;
         this.root = Contexts.create();
         declareUnits();
         log.info("[kernel] 内核就绪：声明 {} 个需求单元（阶段 {} 个 / 定时任务 {} 个），能力接口 {} 项",
@@ -218,6 +228,14 @@ public class DramaKernel {
      *   <li><b>mock</b>——白名单里没有可用实现时的兜底（demo 档就靠它）；</li>
      *   <li>兜底：剩下任意非 mock（best effort，最少让它有得跑）。</li>
      * </ol>
+     *
+     * <p>★★ <b>第 2、3、5 条一律跳过 {@code manualOnly} 的 provider</b>（见 {@link #manualOnly}）。
+     * 原因是一条已经真实发生过的静默事故形态：把 {@code h3-local} 这类"付费前预演、单段 38 分钟"
+     * 的 provider 写进 {@code available-providers} 后，白名单里它就成了**唯一**的非 mock，
+     * 于是第 2 条把它提升成该工序的**默认路由** —— 界面上没有任何提示，
+     * 下一次跑演示链路就会真的提交一个几十分钟的本机任务。
+     * 白名单表达的是"这些平台可以参与"，不是"用这一个"；后者必须走
+     * {@code --drama.model.provider=X}（第 1 条，显式意图，不受本过滤影响）。
      */
     private void refreshBaseline(Capability capability) {
         List<Registered> list = registry.get(capability);
@@ -228,8 +246,10 @@ public class DramaKernel {
         Registered picked = list.stream()
                 .filter(r -> same(r.providerId(), startupProvider))
                 .findFirst()
-                .orElseGet(() -> pick(list, r -> !isMock(r.providerId()) && inWhitelist(r.providerId()))
-                        .orElseGet(() -> pick(list, r -> isLocal(r.providerId()))
+                .orElseGet(() -> pick(list, r -> autoRoutable(capability, r)
+                                && !isMock(r.providerId()) && inWhitelist(r.providerId()))
+                        .orElseGet(() -> pick(list, r -> autoRoutable(capability, r)
+                                        && isLocal(r.providerId()))
                                 .orElseGet(() -> pick(list, r -> isMock(r.providerId()))
                                         .orElse(null))));
         if (picked == null) {
@@ -255,6 +275,26 @@ public class DramaKernel {
 
     private boolean inWhitelist(String providerId) {
         return availableProviders.stream().anyMatch(p -> p.equalsIgnoreCase(providerId));
+    }
+
+    /**
+     * 该 provider 是否允许被**自动**选中（基线也是自动路由的一种）。
+     *
+     * <p>被价格目录标成 {@code manualOnly} 的 provider（如本机 {@code h3-local} 预演档）
+     * 一律返回 false —— 它只能通过 {@code /api/models/override} 或
+     * {@code --drama.model.provider=X} 这类**显式指定**进入链路。
+     */
+    private boolean autoRoutable(Capability capability, Registered r) {
+        if (isMock(r.providerId())) {
+            // mock 是兜底档，不受 manualOnly 约束（目录里本来也不登记 mock）
+            return true;
+        }
+        return !manualOnly(capability, r.providerId());
+    }
+
+    /** 判定"只可手动指定"。能力名以 {@code Capability.simpleName()} 为准（与价格目录同源）。 */
+    private boolean manualOnly(Capability capability, String providerId) {
+        return priceCatalog.isManualOnly(capability.simpleName(), providerId);
     }
 
     // ------------------------------------------------------------------ 查询
