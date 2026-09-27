@@ -48,6 +48,26 @@
       </template>
     </PageHeader>
 
+    <!--
+      子资源**取不到**时必须看得见。
+      这些请求原先一律 `.catch(() => [])`：页面不会被一个抖动拖垮（这个意图是对的），
+      但"没有数据"与"请求失败"在界面上完全一样 —— 后端后来把「项目/集不存在」从
+      "静默返回空数组"改成了显式 400，如果前端继续吞掉，那处修复对用户就是不可见的。
+      所以：照旧降级渲染，但把失败项列出来。
+    -->
+    <el-alert
+      v-if="degraded.length"
+      type="warning"
+      :closable="false"
+      class="card-gap"
+      show-icon
+    >
+      <template #title>以下数据这次没取到（页面其余部分不受影响）</template>
+      <ul class="degraded-list">
+        <li v-for="(d, i) in degraded" :key="i">{{ d }}</li>
+      </ul>
+    </el-alert>
+
     <!-- 市场参考（生产前调研）：把"剧本生成时会参考哪些市场信息"摆在明面上 -->
     <el-card v-if="marketPref?.available" shadow="never" class="card-gap">
       <template #header>
@@ -345,6 +365,22 @@ const id = route.params.id
 const loading = ref(false)
 const project = ref(null)
 const episodes = ref([])
+/** 本次加载中"取不到"的子资源：降级渲染 + 明确提示，不许静默变空。 */
+const degraded = ref([])
+
+/**
+ * 子资源降级包装器：记下失败原因并返回兜底值。
+ *
+ * <p>为什么不直接 `.catch(() => [])`：那样"没有数据"和"请求失败"在界面上无法区分，
+ * 后端为这几条接口新加的显式 400 也会被前端吃掉、对用户完全不可见。
+ */
+function soft(label, fallback) {
+  return (e) => {
+    const msg = e?.response?.data?.message || e?.response?.data?.error || e?.message || '请求失败'
+    degraded.value.push(`${label}：${msg}`)
+    return fallback
+  }
+}
 const assets = ref([])
 const logs = ref([])
 const queue = ref(null)
@@ -405,16 +441,17 @@ function pretty(v) {
 
 async function reload() {
   loading.value = true
+  degraded.value = []
   try {
     const [p, eps, as, lg, q, ov, mp] = await Promise.all([
       dramaApi.detail(id),
-      dramaApi.episodes(id).catch(() => []),
-      dramaApi.assets(id).catch(() => []),
-      dramaApi.logs(id).catch(() => []),
-      dramaApi.queue(id).catch(() => null),
-      dramaApi.overrides(id).catch(() => ({ items: [] })),
+      dramaApi.episodes(id).catch(soft('分集', [])),
+      dramaApi.assets(id).catch(soft('媒体资产', [])),
+      dramaApi.logs(id).catch(soft('执行日志', [])),
+      dramaApi.queue(id).catch(soft('生产队列', null)),
+      dramaApi.overrides(id).catch(soft('人工覆盖清单', { items: [] })),
       // 市场参考是**增值信息**：取不到就隐藏卡片，绝不让调研失败拖垮详情页
-      marketApi.preference().catch(() => null),
+      marketApi.preference().catch(soft('市场参考', null)),
     ])
     project.value = p
     marketPref.value = mp
@@ -440,8 +477,13 @@ async function loadScenes(ep) {
   try {
     const d = await dramaApi.scenes(id, ep.id)
     ep._scenes = Array.isArray(d) ? d : d?.items || []
-  } catch {
+  } catch (e) {
+    // 同上：分场取不到也要说出来（后端对"集不存在"会给 400）
     ep._scenes = []
+    const msg = e?.response?.data?.message || e?.message || '请求失败'
+    if (!degraded.value.some((x) => x.startsWith(`第 ${ep.episodeNo} 集分场`))) {
+      degraded.value.push(`第 ${ep.episodeNo} 集分场：${msg}`)
+    }
   } finally {
     ep._loading = false
   }
@@ -546,6 +588,11 @@ onBeforeUnmount(stopPolling)
 </script>
 
 <style scoped>
+.degraded-list {
+  margin: 6px 0 0 0;
+  padding-left: 18px;
+  line-height: 1.8;
+}
 .market-head {
   display: flex;
   align-items: center;

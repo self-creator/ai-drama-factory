@@ -260,11 +260,15 @@ public class StageOverrideService {
         out.put("stage", stage.name());
         out.put("stageName", stage.displayName());
         out.put("order", stage.order());
-        out.put("kind", c == null ? null : c.kind());
+        // ★ 这里原来写的是 `c == null ? null : c.kind()` 这类三元式。
+        //   但本工程全局配了 non_null 序列化（application.yml:30），**只要值是 null，
+        //   不管怎么来的，Jackson 都会把这个键整个丢掉** ⇒ 三元式的 null 分支与不写等价，
+        //   前端拿到的仍是"键不存在"。要表达"有这个字段但没内容"必须用哨兵串。
+        out.put("kind", nz(c == null ? null : c.kind()));
         out.put("extensions", c == null ? List.of() : c.extensions());
         out.put("fields", c == null ? List.of() : c.fields());
-        out.put("template", c == null ? null : c.template());
-        out.put("rationale", c == null ? null : c.rationale());
+        out.put("template", nz(c == null ? null : c.template()));
+        out.put("rationale", nz(c == null ? null : c.rationale()));
 
         List<StageOverride> ovs = overrideRepo.findByProjectIdAndStageOrderByEpisodeNoAscSceneNoAsc(
                 projectId, stage.name());
@@ -278,14 +282,20 @@ public class StageOverrideService {
                     .findFirst();
             String payload = whole.map(StageOverride::getPayloadJson)
                     .orElseGet(() -> autoPayloadOf(p, stage));
-            out.put("currentPayload", payload);
+            // ★ 同样要 nz()：COMPLIANCE/QUALITY 的 autoPayloadOf 恒为 null，
+            //   没跑过 SCRIPT/CHARACTER/STORYBOARD 的项目也是 null。
+            //   不兜的话 TEXT 分支会把键丢掉，而这个分支的注释承诺"两个分支都可判定"。
+            out.put("currentPayload", nz(payload));
             // 旧数据（或行为异常的第三方 provider）可能产出非 JSON 文本。
             // 透出这个标记，前端才知道该"把原文交给用户直接改"还是"预填标准模板"。
             out.put("currentPayloadValid", isStructuredJson(payload));
             out.put("canEditText", true);
             out.put("canUpload", false);
         } else {
-            out.put("currentPayload", null);
+            // 媒体类契约没有"当前文本产物"：用空串而不是 null（全局 non_null 会把 null 键丢掉），
+            // 并显式给出 currentPayloadValid=false，让"能不能预填文本"在两个分支里都可判定。
+            out.put("currentPayload", "");
+            out.put("currentPayloadValid", false);
             out.put("canEditText", false);
             out.put("canUpload", true);
             if (c != null && c.assetType() != null) {
@@ -295,6 +305,18 @@ public class StageOverrideService {
             }
         }
         return out;
+    }
+
+    /**
+     * null → 空串。
+     *
+     * <p>存在的理由只有一个：本工程全局 {@code spring.jackson.default-property-inclusion: non_null}
+     * （application.yml:30）—— **Map 里值为 null 的条目会被 Jackson 整个丢掉**。
+     * 于是在响应体里"写 null"与"不写这个键"完全等价，而"键恒定存在"是前端的隐式依赖。
+     * 想让某个键**永远出现**，它的值就必须非 null，一律走这里。
+     */
+    private static String nz(String s) {
+        return s == null ? "" : s;
     }
 
     /** AI 产出的原文（未覆盖时的回显来源）。只有三个工序把产出落到了项目字段上。 */

@@ -905,6 +905,83 @@ VideoGenerator active = h3-local      ← 陷阱复现（本机实测）
 > 于是自检报「H3 WebUI 不可达：null」——报了错但等于没说。已统一走 `H3Client.describe()`，
 > 消息为空时退到异常类名（现在显示 `ConnectException`），并由门禁断言"失败信息里不许出现裸 null"。
 
+### 2.15 ★ `put(k, null)` 在本工程等于**没写**：全局 `non_null` 让"键"悄悄消失
+
+**形态**：代码里明明写了 `out.put("currentStage", null)`，语气上是在声明
+"这个字段存在，只是没有值"；但接口响应里**这个键根本不出现**。
+不报错、不警告、单测全绿 —— 又一次"参数声明了但静默失效"（§2.11 / §2.12 / §2.14 的同一家族）。
+
+**根因**：`application.yml:30` 全局配了
+
+```yaml
+spring:
+  jackson:
+    default-property-inclusion: non_null
+```
+
+于是 **Map 里值为 `null` 的条目会被 Jackson 整个丢掉**。`put(k, null)` 与不写这一行，
+在响应体上完全等价。首轮排查时，全仓共 11 处这样的写法（`progress`、`workspace/quota`、
+`resumedFrom`、`currentPayload`、`activeProvider`、选型器无候选行……），**一处都没生效过**。
+
+**为什么它是真 bug 而不只是洁癖**：同族代码里，有的消费方靠
+"键存在 + 值为空"来区分状态。最典型的是 `/api/dramas/{id}/progress`：
+
+| 状态 | 期望的响应 | 实际响应 |
+|---|---|---|
+| 有进度 | `{items:[…], currentStageName:"配音"}` | 一致 ✅ |
+| 无进度（改前） | `{items:[], currentStageName:null}` | `{}` —— **键全没了** ❌ |
+| 无进度（只改成 `put(k,null)`） | 同上 | 仍然 `{}` ❌（本轮踩到的第二层） |
+
+前端从"跑着"切到"跑完"会读到 `undefined`，而接口一直是 200。
+
+**两条规矩**：
+
+1. **想让某个键恒定存在，它的值就必须非 null** —— 用哨兵（空串 / `0` / 显式布尔）。
+   `StageOverrideService.nz()` 就是为此存在的工具方法。
+2. **键"缺失"可以是正确语义，但必须有另一个字段把它说明白**。例如"ROI 算不出来"用缺键表达，
+   同时给 `withCost`；"时延闸门没开"用缺键表达，同时给 `latencyGateOn`。
+   只留一个缺席的键 = 让消费方去猜。
+
+**门禁**：`docs/verify-api-coverage.sh` §6 做静态 lint，抓三种形态
+（字面量 `put(k,null)`、三元式真分支 null、三元式假分支 null），
+**允许带理由的豁免**（当前 5 处：`latencyGateSec` / `maxLatencySec` / `totalCostCents` / `roi`
+—— 都是"缺键即正确语义 + 另有显式布尔说明"）。豁免不写理由就是红的。
+
+> **首版 lint 的教训（值得单列）**：第一版正则只认 `put("k", null)` 字面量，
+> 于是 `c == null ? null : c.kind()` 这类**语义完全相同**的写法全部逃逸，
+> 而脚本照样打印"未登记的可空 put：0 处"。
+> **结论强于事实** —— 这比没有 lint 更危险。修法：补齐三种形态后，
+> 用已知坏输入反打验证（往源码塞一行 `put("k", cond ? null : v)`，§6 必须变红）。
+> 静态断言尤其要做"注入坏输入"验证：它没有运行时信号，
+> 只能靠"喂进去一个必然为红的输入、看它红不红"来证明它在判值。
+
+### 2.16 ★ 进度快照只在"成功"那条路径被回收
+
+**形态**：一个只在**终态**才需要清理的内存结构，却只在**一条**终态路径上接了清理。
+
+**具体**：`StageProgressService.snapshots` 是内存态（`projectId → 各阶段最新进度`），
+`clear(projectId)` 全仓只有一个调用点 —— `PipelineOrchestrator.completeProject()`（成功收片）。
+而 `failProject()`、`suspendForCredits()`、`DramaService.applyManual()`（人工成片收为 COMPLETED）、
+`DramaService.start()`（欠费停机）、`DramaService.delete()` **全都没清**。
+
+后果三条，都符合本工程对"静默"的定义：
+
+1. 任何失败/暂停过的项目，`/progress` 会**永久返回 `hasProgress:true`** + 上一轮的陈旧 `items`，
+   而 §2.15 刚把 `hasProgress` 定义成"判有没有在跑请用它" —— 消费方照做就会把已失败的项目当成在跑。
+2. `elapsedMs = now - 最后一次上报` 一路涨到天/月量级，界面上显示成一个荒谬的等待时长。
+3. 项目删掉后条目**永不回收**，`snapshots` / `lastFlush` 按历史项目数无界增长。
+
+**修法**：`failProject` / `suspendForCredits` / `applyManual` / `start(欠费)` / `delete` 各补一次 `clear`。
+
+**门禁**：`verify-api-coverage.sh` §7 做**终态守恒**静态检查 ——
+凡出现 `setStatus(DramaProject.Status.{FAILED,SUSPENDED_INSUFFICIENT_CREDITS,COMPLETED})`
+的文件，`progress.clear(` 的出现次数必须 ≥ 终态赋值次数；
+唯一的豁免是 `OrphanRunRecovery`（启动期恢复，此刻内存快照必然为空），且豁免**必须写明理由**。
+
+> 首版 §7 按子串数 `Status.FAILED`，把枚举定义与 `DramaProject.Status.COMPLETED.name()` 也算成终态赋值，
+> 一口气报了 8 个假 FAIL —— **门禁误报和门禁没牙一样有害**：前者让人开始忽略红色。
+> 收窄成"匹配 `setStatus(DramaProject.Status.X)` 调用"后才干净。
+
 ## 三、体验层：用户看得见的问题
 
 ### 3.1 导出成片 404
@@ -1052,6 +1129,36 @@ bash docs/verify-demo-data.sh --falsify   # 反打：反转全部正例，必须
 > 之前 9 个空接口躺了很久没被发现，就是因为**没有任何一条断言要求它们有数据** ——
 > 覆盖度门禁只看"能力有没有 provider"，端到端门禁只看"流水线能不能跑完"，
 > 谁都不看"这个接口对用户来说是不是一片空白"。
+
+全量接口覆盖域（**零成本**，纯 GET 探针；与 §2.15 / §2.16 配套）：
+
+```bash
+bash docs/verify-api-coverage.sh             # 104 项：源码里 67 个 GET 端点逐条判定
+bash docs/verify-api-coverage.sh --falsify   # 反打：断言全反转，必须变红
+```
+
+与上面 `verify-demo-data.sh` 的分工是刻意的：**前者面向「页面」，后者面向「端点」**。
+只跑前者时，"没被任何一个页面用到的接口"（例如 `/api/earnings`）永远不会被检查，
+而它恰恰是空的。两套都要跑。
+
+它守的 7 节（每节都可证伪）：
+
+| 节 | 守什么 |
+|---|---|
+| §1 | **全覆盖**：提取出的端点数必须等于源码 `@GetMapping` 字面量数（防提取正则退化后门禁静默缩水） |
+| §2 | 非豁免端点必须 200 且**非空**（空数组 / 全 null / 空 map / 顶层标量 都算空） |
+| §2b | 豁免端点**形状**仍须齐全（"空"可以，键不能少） |
+| §3 | `progress` 的字段集合恒定，且 `hasProgress` 与 `items` 不矛盾 |
+| §4 | 负例：不存在的项目/集 id 必须 **400 明确报错**（不许静默返回空数组）；<br>★ §4c 进一步要求 **400 的归因正确** —— 只断言状态码会放过"建议用户去重跑流水线"这种误导文案 |
+| §5 | **豁免自律**：每条豁免都要 ≥10 字理由；豁免项必须真实存在、必须是 GET；豁免数量 ≤5 |
+| §6 | 静态 lint：可空 `put` 三种形态必须清零或登记理由（见 §2.15） |
+| §7 | 终态守恒：置为终态的地方必须清进度快照（见 §2.16） |
+
+> ★ 关于"证伪"的一句诚实话：`--falsify` 只能证明**断言在被求值**，
+> 证明不了**它能识别该失败模式**（恒真的装饰反转后一样是"红"）。
+> 后者必须用**已知坏输入**打：本轮对 §6 / §7 各注入了一段必然为红的代码
+> （`put("k", cond ? null : v)` 与一处不带 `clear` 的 `setStatus(...FAILED)`），
+> 确认两节都变红后才算数。
 
 本机 H3 预演档域（**零成本、绝不触发任何生成**；与 §2.14 配套）：
 

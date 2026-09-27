@@ -58,9 +58,11 @@ public class OverrideController {
     @GetMapping("/{id}/overrides/contracts")
     public Map<String, Object> contracts(@PathVariable String id) {
         CurrentUser.require();
+        dramaService.require(id);
+        List<Map<String, Object>> contracts = overrideService.contracts();
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("items", overrideService.contracts());
-        out.put("total", overrideService.contracts().size());
+        out.put("items", contracts);
+        out.put("total", contracts.size());
         return out;
     }
 
@@ -68,6 +70,7 @@ public class OverrideController {
     @GetMapping("/{id}/overrides")
     public Map<String, Object> list(@PathVariable String id) {
         CurrentUser.require();
+        dramaService.require(id);
         List<Map<String, Object>> items = overrideService.listView(id);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("items", items);
@@ -94,7 +97,9 @@ public class OverrideController {
             });
         }
         if (!ctx.containsKey("activeProvider")) {
-            ctx.put("activeProvider", null);
+            // 空串而非 null：全局 non_null 序列化会把 null 值的键丢掉（application.yml:30），
+            // 那样这一行等于没写，"这一环没有 provider"与"字段不存在"就又混在一起了。
+            ctx.put("activeProvider", "");
             ctx.put("mock", false);
         }
         return ctx;

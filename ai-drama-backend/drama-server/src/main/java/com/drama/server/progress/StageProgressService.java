@@ -95,11 +95,32 @@ public class StageProgressService {
         flushSink.append(projectId, stage, message, queuePos, waitedMs);
     }
 
-    /** `GET /api/dramas/{id}/progress` 的返回体。 */
+    /**
+     * {@code GET /api/dramas/{id}/progress} 的返回体。
+     *
+     * <p>★ **形状恒定**：没有在跑的进度时，同样返回
+     * {@code items:[] / currentStage:"" / currentStageName:"" / elapsedMs:0 / hasProgress:false}。
+     *
+     * <p>两个坑叠在一起，只修一个是不够的：
+     * <ol>
+     *   <li>原先无快照时直接 {@code return out}（即 {@code {}}）—— 同一个接口两种字段集合，
+     *       前端从"跑着"切到"跑完"就会读到 {@code undefined}，而接口一直是 200。</li>
+     *   <li>改写成 {@code put("currentStage", null)} 后**键仍然不出现**：本工程全局配了
+     *       {@code spring.jackson.default-property-inclusion: non_null}（application.yml:30），
+     *       Jackson 会把 Map 里值为 null 的条目整个丢掉 ⇒ "写 null" 与 "不写" 在响应上等价。
+     *       故这里必须用**空串**做哨兵，而不是 null。</li>
+     * </ol>
+     * 判"有没有在跑"请用 {@code hasProgress}，不要去猜字符串。
+     */
     public Map<String, Object> snapshotOf(String projectId) {
         Map<String, Object> out = new LinkedHashMap<>();
         Map<StageKey, Entry> m = snapshots.get(projectId);
         if (m == null || m.isEmpty()) {
+            out.put("items", List.of());
+            out.put("currentStage", "");
+            out.put("currentStageName", "");
+            out.put("elapsedMs", 0L);
+            out.put("hasProgress", false);
             return out;
         }
         List<Map<String, Object>> items = new ArrayList<>();
@@ -122,9 +143,10 @@ public class StageProgressService {
             }
         }
         out.put("items", items);
-        out.put("currentStage", latestStage == null ? null : latestStage.name());
-        out.put("currentStageName", latestStage == null ? null : latestStage.displayName());
-        out.put("elapsedMs", latestAt == 0 ? 0 : System.currentTimeMillis() - latestAt);
+        out.put("currentStage", latestStage == null ? "" : latestStage.name());
+        out.put("currentStageName", latestStage == null ? "" : latestStage.displayName());
+        out.put("elapsedMs", latestAt == 0 ? 0L : System.currentTimeMillis() - latestAt);
+        out.put("hasProgress", true);
         return out;
     }
 

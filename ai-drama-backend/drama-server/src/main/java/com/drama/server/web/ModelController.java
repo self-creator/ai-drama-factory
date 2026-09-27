@@ -164,6 +164,9 @@ public class ModelController {
         out.put("capability", capability);
         out.put("strategy", strategy);
         out.put("maxLatencySec", maxLatencySec > 0 ? maxLatencySec : null);
+        // 闸门是否开启必须显式给出：上面那个键在"未设闸门"时会被全局 non_null 序列化丢掉
+        // （application.yml:30），"键缺失"与"字段不支持"就分不开了。
+        out.put("latencyGateOn", maxLatencySec > 0);
         out.put("winner", s.winner());
         out.put("reason", s.reason());
         out.put("candidates", s.candidates());

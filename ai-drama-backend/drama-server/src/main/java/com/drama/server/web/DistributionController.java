@@ -98,6 +98,7 @@ public class DistributionController {
     @GetMapping("/dramas/{id}/distributions")
     public List<Map<String, Object>> byProject(@PathVariable String id) {
         CurrentUser.require();
+        dramaService.require(id);
         List<Map<String, Object>> out = new ArrayList<>();
         for (DistributionRecord r : distributionService.recordsOf(id)) {
             out.add(view(r));

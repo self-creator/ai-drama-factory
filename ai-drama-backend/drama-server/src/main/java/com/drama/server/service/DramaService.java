@@ -9,6 +9,7 @@ import com.drama.server.model.entity.DramaProject;
 import com.drama.server.model.entity.DramaScene;
 import com.drama.server.model.entity.MediaAsset;
 import com.drama.server.pipeline.PipelineOrchestrator;
+import com.drama.server.progress.StageProgressService;
 import com.drama.server.repo.DramaEpisodeRepository;
 import com.drama.server.repo.DramaProjectRepository;
 import com.drama.server.repo.DramaSceneRepository;
@@ -46,6 +47,7 @@ public class DramaService {
     private final CreditService creditService;
     private final ApplicationEventPublisher events;
     private final StageOverrideService overrideService;
+    private final StageProgressService progressService;
 
     @Value("${drama.billing.min-credits-to-start:1}")
     private long minCreditsToStart;
@@ -53,7 +55,8 @@ public class DramaService {
     public DramaService(DramaProjectRepository projectRepo, DramaEpisodeRepository episodeRepo,
                         DramaSceneRepository sceneRepo, MediaAssetRepository assetRepo,
                         PipelineOrchestrator orchestrator, CreditService creditService,
-                        ApplicationEventPublisher events, StageOverrideService overrideService) {
+                        ApplicationEventPublisher events, StageOverrideService overrideService,
+                        StageProgressService progressService) {
         this.projectRepo = projectRepo;
         this.episodeRepo = episodeRepo;
         this.sceneRepo = sceneRepo;
@@ -62,6 +65,7 @@ public class DramaService {
         this.creditService = creditService;
         this.events = events;
         this.overrideService = overrideService;
+        this.progressService = progressService;
     }
 
     // ------------------------------------------------------------------ 创建
@@ -125,6 +129,8 @@ public class DramaService {
             p.setStatus(DramaProject.Status.SUSPENDED_INSUFFICIENT_CREDITS);
             p.setLastError(msg);
             projectRepo.save(p);
+            // 停机 = 不在跑：清掉上一轮留下的进度快照，否则 /progress 会一直报 hasProgress=true。
+            progressService.clear(projectId);
             events.publishEvent(new DramaEvents.InsufficientCredits(
                     projectId, operatorId, StageKey.SCRIPT, balance, minCreditsToStart));
             throw new IllegalStateException(msg);
@@ -224,7 +230,11 @@ public class DramaService {
             projectRepo.save(p);
             events.publishEvent(new DramaEvents.DramaFinished(projectId,
                     DramaProject.Status.COMPLETED.name(), null));
-            out.put("resumedFrom", null);
+            // 人工成片收尾同样是终态：清快照，别让 /progress 一直报"在跑"。
+            progressService.clear(projectId);
+            // 空串而非 null：全局 non_null 序列化会把值为 null 的键丢掉（application.yml:30），
+            // 写 null 与不写在上层完全等价，但"键恒定存在"是前端的隐式依赖。
+            out.put("resumedFrom", "");
             out.put("status", p.getStatus().name());
             out.put("message", "已是最后一道工序，人工成片直接作为成品，项目标记为 COMPLETED");
             log.info("[drama] 项目 {} 应用人工成片，直接收为 COMPLETED", projectId);
@@ -356,6 +366,9 @@ public class DramaService {
         episodeRepo.deleteByProjectId(projectId);
         overrideService.deleteAllOf(projectId);
         projectRepo.delete(p);
+        // 项目没了，进度快照也必须清：否则 snapshots/lastFlush 会按历史项目数
+        // 无界增长（内存泄漏），而且对一个已不存在的 id 仍会报 hasProgress=true。
+        progressService.clear(projectId);
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("projectId", projectId);

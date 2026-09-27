@@ -1,6 +1,5 @@
 package com.drama.server.web;
 
-import com.drama.server.model.entity.DramaEpisode;
 import com.drama.server.model.entity.MediaAsset;
 import com.drama.server.security.CurrentUser;
 import com.drama.server.service.DramaService;
@@ -23,6 +22,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.List;
+import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -55,30 +55,46 @@ public class ExportController {
         this.dramaService = dramaService;
     }
 
-    /** 下载单集成片（mp4）。 */
+    /**
+     * 下载单集成片（mp4）。
+     *
+     * <p>★ 三种"拿不到片子"的原因必须**分开报**，它们对用户是完全不同的动作：
+     * <ol>
+     *   <li><b>项目不存在</b>（id 打错 / 已删）→ {@code require(id)} 抛「项目不存在」；</li>
+     *   <li><b>集不存在</b>（eid 打错 / 该集已删）→ 抛「该集不存在」；</li>
+     *   <li><b>集在、但还没产出成片</b> → 才提示「去跑 COMPOSE 阶段」。</li>
+     * </ol>
+     * 之前三者共用一句"该集尚未产出成片，请先跑完 COMPOSE 阶段" —— 前两种情况下
+     * 这句建议是**主动误导**：用户会去重跑流水线，而真实原因是参数错了。
+     */
     @GetMapping("/{id}/export/film/{eid}")
     public ResponseEntity<Resource> film(@PathVariable String id, @PathVariable String eid) {
         CurrentUser.require();
-        DramaEpisode ep = dramaService.episodesWithScenes(id).stream()
-                .filter(e -> eid.equals(e.get("id")))
-                .findFirst()
-                .map(e -> (DramaEpisode) null) // 仅为类型清晰；实际走下面的直接查询
-                .orElse(null);
-
-        String uri = filmUriOf(id, eid);
+        dramaService.require(id);
+        Map<String, Object> ep = episodeOf(id, eid);
+        if (ep == null) {
+            throw new IllegalArgumentException("该集不存在: " + eid + "（项目 " + id + "）");
+        }
+        Object film = ep.get("filmUri");
+        String uri = (film == null || String.valueOf(film).isBlank()) ? null : String.valueOf(film);
         if (uri == null) {
-            // 明确 404 + 可操作说明，而不是空文件
             throw new IllegalArgumentException(
                     "该集尚未产出成片（filmUri 为空）。请先跑完 COMPOSE 阶段，或从 COMPOSE 阶段重试");
         }
         return download(uri, "episode-" + eid + ".mp4");
     }
 
-    private String filmUriOf(String projectId, String episodeId) {
-        for (var ep : dramaService.episodesWithScenes(projectId)) {
+    /**
+     * 取一集（含分场）。找不到返回 null。
+     *
+     * <p>替代原先那段 {@code .filter(...).findFirst().map(e -> (DramaEpisode) null).orElse(null)}：
+     * 它赋值给 {@code ep} 后**再没被读过**，恒为 null，纯死代码；代价是每次下载都白跑一遍
+     * {@code episodesWithScenes()}（内部按集逐次查场，N+1），紧接着 {@code filmUriOf} 又跑第二遍。
+     */
+    private Map<String, Object> episodeOf(String projectId, String episodeId) {
+        for (Map<String, Object> ep : dramaService.episodesWithScenes(projectId)) {
             if (episodeId.equals(ep.get("id"))) {
-                Object film = ep.get("filmUri");
-                return film == null ? null : String.valueOf(film);
+                return ep;
             }
         }
         return null;
@@ -88,6 +104,7 @@ public class ExportController {
     @GetMapping("/{id}/assets/{aid}/download")
     public ResponseEntity<Resource> assetDownload(@PathVariable String id, @PathVariable String aid) {
         CurrentUser.require();
+        dramaService.require(id);
         MediaAsset asset = dramaService.assets(id, null).stream()
                 .filter(a -> aid.equals(a.getId()))
                 .findFirst()

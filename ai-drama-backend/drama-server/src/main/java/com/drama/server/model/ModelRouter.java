@@ -184,6 +184,8 @@ public class ModelRouter {
         out.put("noCandidate", noCandidate);
         out.put("noCandidateCount", noCandidate.size());
         out.put("latencyGateSec", g > 0 ? g : null);
+        // 同上：值缺失时需要显式布尔来区分"未设闸门"与"字段不存在"。
+        out.put("latencyGateOn", g > 0);
         out.put("note", "applied = 真的改了路由的项；skipped = 选出来了但本进程没注册该 provider"
                 + "（**未改动**，见每项 reason）；noCandidate = 没选出候选（如被时延闸门全挡下）");
         out.put("appliedAt", lastAppliedAt);

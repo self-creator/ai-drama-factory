@@ -254,13 +254,13 @@ public class ModelSelector {
                     })
                     .toList());
             manualOnlyTotal += s.manualOnly().size();
-            if (s.winner() == null) {
-                item.put("providerId", null);
-                item.put("modelId", null);
-                item.put("modelName", null);
-                item.put("reason", s.reason());
-                item.put("estimatedCostYuan", null);
-            } else {
+            // 无候选时**不写** providerId/modelId/... 这几个键。
+            // 曾经写的是 put("providerId", null) —— 在本工程全局 non_null 序列化下，
+            // 值为 null 的 Map 条目会被 Jackson 丢掉（application.yml:30），
+            // 于是"写了 null"和"没写"在响应里完全一样：那几行是**看起来在表达意图、
+            // 实际什么都没发生的死代码**。前端对这两个分支都用 `|| '—'` 兜底，无需占位。
+            item.put("reason", s.reason());
+            if (s.winner() != null) {
                 item.put("providerId", s.winner().providerId());
                 item.put("providerName", s.winner().providerName());
                 item.put("modelId", s.winner().modelId());
@@ -271,7 +271,6 @@ public class ModelSelector {
                 item.put("estimatedCostYuan", s.winner().estCostYuanPerCall());
                 item.put("estimatedLatencySec", s.winner().estLatencySec());
                 item.put("free", s.winner().free());
-                item.put("reason", s.reason());
             }
             items.add(item);
         }
@@ -304,6 +303,7 @@ public class ModelSelector {
         out.put("dominantCapability", dominant);
         out.put("dominantShare", total > 0 ? Math.round(dominantCost / total * 100) + "%" : "0%");
         out.put("latencyGateSec", maxLatencySec > 0 ? maxLatencySec : null);
+        out.put("latencyGateOn", maxLatencySec > 0);
         out.put("excludedByLatencyCount", excludedTotal);
         out.put("manualOnlyCount", manualOnlyTotal);
         out.put("manualOnlyNote", "标记为「只可手动指定」的条目：调得动、也在目录里，"

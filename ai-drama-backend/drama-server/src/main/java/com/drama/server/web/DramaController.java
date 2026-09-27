@@ -148,25 +148,39 @@ public class DramaController {
         return dramaService.queue(id);
     }
 
-    /** 分集。 */
+    /**
+     * 分集。
+     *
+     * <p>★ 先 {@code require(id)}：不存在的项目要**明确报错**，不是静默返回空数组。
+     * 同层的 {@code /queue}、{@code /assets} 一直这么做，而这里曾经漏了 ——
+     * 于是「项目不存在」与「项目存在但还没分集」在响应上无法区分，
+     * 前端只能显示空白，排查时也看不出是打错了 id。
+     */
     @GetMapping("/{id}/episodes")
     public List<Map<String, Object>> episodes(@PathVariable String id) {
         CurrentUser.require();
+        dramaService.require(id);
         return dramaService.episodesWithScenes(id);
     }
 
-    /** 分场（含图/视频/音频 URI）。 */
+    /**
+     * 分场（含图/视频/音频 URI）。
+     *
+     * <p>两种"空"必须分开：**集不存在**要报错（多半是 id 取错或该集已删）；
+     * **集存在但还没分场**返回空数组，这是合法状态。
+     */
     @GetMapping("/{id}/episodes/{eid}/scenes")
     public List<Map<String, Object>> scenes(@PathVariable String id, @PathVariable String eid) {
         CurrentUser.require();
+        dramaService.require(id);
         for (Map<String, Object> ep : dramaService.episodesWithScenes(id)) {
             if (eid.equals(ep.get("id"))) {
                 @SuppressWarnings("unchecked")
                 List<Map<String, Object>> scenes = (List<Map<String, Object>>) ep.get("scenes");
-                return scenes;
+                return scenes == null ? List.of() : scenes;
             }
         }
-        return List.of();
+        throw new IllegalArgumentException("该集不存在: " + eid + "（项目 " + id + "）");
     }
 
     /**
@@ -219,6 +233,7 @@ public class DramaController {
     public List<Map<String, Object>> logs(@PathVariable String id,
                                           @RequestParam(required = false) String level) {
         CurrentUser.require();
+        dramaService.require(id);
         List<TaskLog> logs = (level == null || level.isBlank())
                 ? logRepo.findByProjectIdOrderByCreatedAtAsc(id)
                 : logRepo.findByProjectIdAndLevelOrderByCreatedAtDesc(id, level.toUpperCase());
@@ -245,6 +260,7 @@ public class DramaController {
     @GetMapping("/{id}/progress")
     public Map<String, Object> progress(@PathVariable String id) {
         CurrentUser.require();
+        dramaService.require(id);
         return progressService.snapshotOf(id);
     }
 

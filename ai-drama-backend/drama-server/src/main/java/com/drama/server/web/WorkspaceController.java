@@ -84,16 +84,21 @@ public class WorkspaceController {
         stats.put("unreadNotices", noticeRepo.countByUserIdAndReadFalse(u.getId()));
         out.put("stats", stats);
 
-        // 配额：由当前有效订阅决定；没有订阅则用"不限"语义（null）而不是假的数字
+        // 配额：由当前有效订阅决定；没有订阅则用"不限"语义，而不是假的数字。
+        // ★ 不能用 null 表达"不限"：全局 non_null 序列化会把 null 值的键整个丢掉
+        //   （application.yml:30），前端连"有这个字段但为空"都看不到。
+        //   这里改用 空串占位 + 显式 unlimited 布尔，让"不限"成为可判定的状态。
         Map<String, Object> quota = new LinkedHashMap<>();
         BillingSubscription sub = activeSubscription(u.getId());
         if (sub != null) {
             quota.put("planCode", sub.getPlanCode());
             quota.put("expiresAt", sub.getExpiresAt());
             quota.put("subscriptionId", sub.getId());
+            quota.put("unlimited", false);
         } else {
-            quota.put("planCode", null);
-            quota.put("expiresAt", null);
+            quota.put("planCode", "");
+            quota.put("expiresAt", "");
+            quota.put("unlimited", true);
             quota.put("note", "无生效套餐，按积分余额逐阶段计费");
         }
         out.put("quota", quota);

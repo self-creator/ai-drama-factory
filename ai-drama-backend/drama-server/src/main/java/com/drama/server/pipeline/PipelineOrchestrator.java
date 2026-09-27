@@ -377,6 +377,11 @@ public class PipelineOrchestrator {
             projectRepo.save(p);
             events.publishEvent(new DramaEvents.DramaFinished(projectId,
                     DramaProject.Status.FAILED.name(), error));
+            // ★ 终态必须清进度快照 —— 否则 /api/dramas/{id}/progress 会永久返回
+            //   hasProgress=true + 上一轮的陈旧 items + 一直涨的 elapsedMs，
+            //   而消费方按注释"判有没有在跑请用 hasProgress"就会把已失败的项目当成在跑。
+            //   同理也避免 snapshots/lastFlush 按历史项目数无界增长（删项目时另有清理）。
+            progress.clear(projectId);
         });
     }
 
@@ -387,6 +392,8 @@ public class PipelineOrchestrator {
             p.setLastError("阶段 [" + stage.displayName() + "] 未启动：积分余额不足（" + balance
                     + " < 门槛 " + required + "），产线已停机：请充值或由管理员发放积分，余额恢复后从失败阶段重试即可续跑");
             projectRepo.save(p);
+            // 同上：停机也不是"在跑"。续跑所需信息来自 status/lastCompletedStage，不依赖进度快照。
+            progress.clear(projectId);
         });
     }
 
