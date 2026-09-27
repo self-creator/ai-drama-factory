@@ -982,6 +982,49 @@ spring:
 > 一口气报了 8 个假 FAIL —— **门禁误报和门禁没牙一样有害**：前者让人开始忽略红色。
 > 收窄成"匹配 `setStatus(DramaProject.Status.X)` 调用"后才干净。
 
+### 2.17 ★ "只验了一个档位"：同一份代码在两个 profile 下走了不同的实现路径
+
+**形态**：功能**在 demo 档全绿**，于是被当成"功能好了"。但 demo 档与默认档不是同一套运行期事实 ——
+**验证覆盖的是档位，不是代码**。本轮就是被这句 `不要只验证 demo 啊` 戳破的。
+
+**先厘清差异矩阵**（一次问清，别再靠猜）：
+
+| 维度 | demo 档 | 默认档（生产形态） | 说明 |
+|---|---|---|---|
+| schema | `demo`（`application-demo.yml` 的 `default_schema` + `spring.sql.init`） | `public` | 实体/DDL 路径**完全相同**，只是落库位置不同 |
+| 数据目录 | `./data-demo` | `./data` | |
+| 演示播种 | `DemoDataBackfill`(`@Profile("demo")`) + `market-source-plugin/SeedDemoSource` | 无 | **只有它们是 demo 独有** |
+| `DataSeeder`（用户/套餐/费率） | 跑 | 跑 | **与 profile 无关**，两个档都播种 |
+| 插件数 / 能力数 | 11 / 46 | 11 / 46 | 完全一致 |
+| ffmpeg 解析 | 见下（曾经与默认档不同！） | 见下 | **本轮修的硬差异** |
+
+**真正的硬差异是 ffmpeg 解析**：`ffmpeg` 的定位逻辑当时散在**四处**，且**不共享结论**：
+
+- `MediaProbe`（宿主，探时长/音轨）—— 有"仓库自带 `.tools/ffmpeg`"回退；
+- `DemoProfileConfig`（demo 专属）—— 把仓库路径桥接进 System property，**只在 demo 档生效**；
+- `local-media` 插件的 `Ffmpeg`（字幕/BGM）—— 有仓库回退；
+- `real-model/SilflowVideoComposer` 与 `mock-media/MockVideoComposer`（合成）—— **没有回退，直接 `new ProcessBuilder("ffmpeg", ...)`**。
+
+后果：默认档下**同一部片子里，合成走 PATH 上的 ffmpeg，字幕/BGM 走仓库自带的 ffmpeg**。
+实测两者差了一代：PATH 是 `6.1.1`，仓库自带是 `N-92722-gf22fcd4483`（2018 年构建）。
+这不是"版本新就好"的问题 —— 是**同一产物由两个不同二进制协作产出、且没有任何日志说明这件事**，
+完全符合本工程对"静默"的定义（写错不报错，只是行为不同）。
+
+**修法**：新增 `config/FfmpegPathBootstrap`（**profile 无关**的 `@Component`），
+把四个解析点收敛成**唯一一次**定位：显式 `-D` → `FFMPEG_PATH` 环境变量 → 仓库自带 `.tools/ffmpeg` → 裸 `ffmpeg`，
+`@PostConstruct` 里写进 `System.setProperty("drama.model.ffmpeg-path", ...)`，
+**插件（PF4J 独立 classloader）与宿主因此拿到同一个二进制**。启动日志打一行 `[ffmpeg] 解析结果=…（来源：…；版本：…）`。
+`DemoProfileConfig` 的 ffmpeg 职责**整段删除**，它现在只桥接 `drama.demo.synth-media`。
+
+**让"运行期事实"可被断言**：`FfmpegPathBootstrap.snapshot()`（`profiles` / `path` / `source` / `available` / `version`）
+挂进 `AdminController.health()` 的 `runtime` 键 —— 否则"到底用了哪个 ffmpeg"只能靠翻日志文本。
+
+**门禁**：`verify-regression-sweep.sh` §2 断言 `runtime.ffmpeg.available=true`、`path` 落在仓库自带目录、
+且 `source` 不是"裸 PATH 兜底"；两个档位跑**同一份脚本**，结论必须一致。
+`verify-api-coverage.sh` 新增 `EXPECT_PROFILE=demo|default`：
+默认档把"空数据"降级成 **SKIP 并打印差异清单**（而不是假红），但**端点覆盖数下限断言（≥40）照样生效**，
+且末尾明确回显 `档位前提=demo|default`，杜绝"拿一个档的绿当两个档的绿"。
+
 ## 三、体验层：用户看得见的问题
 
 ### 3.1 导出成片 404
@@ -1055,7 +1098,7 @@ spring:
 ## 五、回归门禁
 
 ```bash
-bash docs/verify-regression-sweep.sh   # 零成本：provider=mock 串跑 11 项门禁
+bash docs/verify-regression-sweep.sh   # 零成本：provider=mock 串跑 8 项回归（★档位无关，两档同一份脚本）
 ```
 
 `verify-regression-sweep.sh` 覆盖（全部走 mock，不花积分）：
@@ -1069,6 +1112,7 @@ bash docs/verify-regression-sweep.sh   # 零成本：provider=mock 串跑 11 项
 | 全链路 11 道工序 | mock 串跑 SCRIPT→SUBTITLE | 至少 9 道完成 |
 | 成片复验门 | §1.1 拒绝"没有声音的成片" | 二者都是正确结果：**COMPLETED**（字幕/BGM 已由 `local-media` 产出真音轨）或 **FAILED 且原因写明"不含音轨"**。绝不允许"无音轨却 COMPLETED" |
 | 计费对账恒等式 | `余额 == Σ(IN) − Σ(OUT)` | `balanced=true` |
+| ffmpeg 唯一解析（§2.17） | 宿主与四个插件**共用同一个 ffmpeg** | `runtime.ffmpeg.available=true`、`path` 落在仓库自带目录、`source` 不是裸 PATH 兜底；**两个档位结论必须一致** |
 
 另有两个按需验收脚本：
 
@@ -1133,9 +1177,16 @@ bash docs/verify-demo-data.sh --falsify   # 反打：反转全部正例，必须
 全量接口覆盖域（**零成本**，纯 GET 探针；与 §2.15 / §2.16 配套）：
 
 ```bash
-bash docs/verify-api-coverage.sh             # 104 项：源码里 67 个 GET 端点逐条判定
+EXPECT_PROFILE=demo    BASE=http://127.0.0.1:8080 bash docs/verify-api-coverage.sh  # 105 项 / 0 SKIP（数据面完整判据）
+EXPECT_PROFILE=default BASE=http://127.0.0.1:8081 bash docs/verify-api-coverage.sh  # 98 项 / 7 SKIP（空数据降级为 SKIP 并打印差异清单）
 bash docs/verify-api-coverage.sh --falsify   # 反打：断言全反转，必须变红
 ```
+
+> ★ **`EXPECT_PROFILE` 是必须显式给的**（与 §2.17 配套）。默认档没有演示播种数据，
+> 若照 demo 的口径判"非空"，会把"这个档本来就没数据"误报成一堆 FAIL。
+> 现在的做法是：默认档把空数据项**降级为 SKIP**、打印一份"演示档独有数据"的差异清单，
+> 但**端点覆盖数下限（≥40）与所有负例/形状断言照常生效**，绝不放水。
+> 末尾回显 `档位前提=…`，让人一眼看出这份绿是哪个档的绿。
 
 与上面 `verify-demo-data.sh` 的分工是刻意的：**前者面向「页面」，后者面向「端点」**。
 只跑前者时，"没被任何一个页面用到的接口"（例如 `/api/earnings`）永远不会被检查，
@@ -1159,6 +1210,48 @@ bash docs/verify-api-coverage.sh --falsify   # 反打：断言全反转，必须
 > 后者必须用**已知坏输入**打：本轮对 §6 / §7 各注入了一段必然为红的代码
 > （`put("k", cond ? null : v)` 与一处不带 `clear` 的 `setStatus(...FAILED)`），
 > 确认两节都变红后才算数。
+
+安全域（**零成本**，`provider` 全程只读或只写 1 积分；与 §2.17 配套）：
+
+```bash
+EXPECT_PROFILE=demo    BASE=http://127.0.0.1:8080 bash docs/verify-security.sh  # 38 项 / 0 SKIP
+EXPECT_PROFILE=default BASE=http://127.0.0.1:8081 bash docs/verify-security.sh  # 35 项 / 3 SKIP（写操作断言按档位切换）
+```
+
+> **为什么安全必须单独一个脚本**：安全缺陷的特征是「**接口全绿**」。
+> 越权读别人的账本、给自充值的接口点一下——这两件事都**不会让任何别的门禁变红**：
+> 账本对账恒等式照样成立（因为钱走的是正规入账入口 `topUp()`），流水线照样跑到 COMPLETED。
+> 所以必须有一组**专门盯着"不该发生的事有没有发生"**的断言。
+
+它守的判据（每节都可证伪）：
+
+| 节 | 守什么 |
+|---|---|
+| §1 | 认证：无 token / 坏 token → **401**（不许 200，也不许 500） |
+| §2 | **垂直越权**：非 ADMIN 调 ADMIN 专属口 → **403**（端点从 `AdminController` 源码提取，不靠手抄漏项） |
+| §3 | **水平越权**：用 ADMIN 的项目 id + 低权账号，读详情 / logs / 分发 / 分析 / export 全须 **403**；ADMIN 自己仍 **200** |
+| §3b | 账本隔离：低权账号看不到 ADMIN 的流水/订单/订阅 |
+| §4 | 金额参数：负数 / 0 / 超上限 → **400**，且**余额一分不动** |
+| §5 | ★ **模拟支付闸门**（档位相关）：demo 档充值到账、订单 PAID、账本仍平；default 档充值必须被**拒绝**且余额不动 |
+| §6 | 记账金额由**服务端推导**（客户端传 `amountCents` 不生效） |
+| §7 | 订阅赠送积分同样受 §5 闸门约束（default 档订阅不得新增任何积分） |
+| §8 | 结算 / 收入看板仅 ADMIN（含负例：非 ADMIN 403） |
+
+> ★ 本轮在这个域里抓出**两个真漏洞**（都在默认档下可被最弱角色利用，且都不触发任何其它门禁）：
+> ① **自充值**：`POST /api/billing/topup` 对**任何人**都直接把订单标记 `PAID` 并加积分，
+>    等于"点一下就有钱"，而对账恒等式因为走的是正规入口，**照平**；
+> ② **订阅白送**：`subscribe()` 选 pro/studio 会附赠 5000 / 25000 积分，闸门与①同源。
+> 修法是 `drama.billing.simulated-payment`（默认 **false**）：关闭时充值/附赠**显式拒绝**（409），
+> 仅在 demo 档打开。另外记账金额改为服务端由 `credits` 推导，**不再采信客户端传的 `amountCents`**。
+>
+> ★ 还抓出一个 **水平越权**：列表接口 `list()` 按 owner 过滤了，但**详情接口 `require(id)` 只查"存在"、不查"归属"**，
+> 于是最弱角色拿 ADMIN 的项目 id 就能读到 episodes / logs / 分析，还能 `start` / `delete`（**花掉别人的积分**）。
+> 修法是 `DramaService.requireOwned()`（ADMIN 直通、其余按 `ownerId` 比对、团队共享未启用故不涉及），
+> 把 18 处路由调用 + 5 处绕过 service 直连的点全部收口到同一口径。
+> **"列表过滤了、详情没过滤"在语义上等于"没过滤"** —— 这是本项目第二次踩到"只看了一个入口"。
+>
+> ★ 可证伪性用的是**实测修复前后对比**：同一个请求，修复前 200 / 充值成功，修复后 403 / 409。
+> 这比 `--falsify` 或"注入一段坏代码"更强 —— 它证明的是**真实的攻击面被堵上了**，而不只是"断言在被求值"。
 
 本机 H3 预演档域（**零成本、绝不触发任何生成**；与 §2.14 配套）：
 

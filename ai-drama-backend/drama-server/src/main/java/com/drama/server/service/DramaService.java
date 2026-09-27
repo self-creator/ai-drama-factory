@@ -4,6 +4,7 @@ import com.drama.plugin.api.StageKey;
 import com.drama.plugin.api.dto.DramaSpec;
 import com.drama.server.billing.CreditService;
 import com.drama.server.event.DramaEvents;
+import com.drama.server.model.entity.AppUser;
 import com.drama.server.model.entity.DramaEpisode;
 import com.drama.server.model.entity.DramaProject;
 import com.drama.server.model.entity.DramaScene;
@@ -14,6 +15,7 @@ import com.drama.server.repo.DramaEpisodeRepository;
 import com.drama.server.repo.DramaProjectRepository;
 import com.drama.server.repo.DramaSceneRepository;
 import com.drama.server.repo.MediaAssetRepository;
+import com.drama.server.security.CurrentUser;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -258,6 +260,40 @@ public class DramaService {
     public DramaProject require(String projectId) {
         return projectRepo.findById(projectId).orElseThrow(
                 () -> new IllegalArgumentException("项目不存在: " + projectId));
+    }
+
+    /**
+     * 取项目并**校验归属** —— 所有"由用户请求触发"的项目访问都必须走这里。
+     *
+     * <p>★ 为什么必须存在这个方法（曾经的真实缺陷）：
+     * {@link #list(String, boolean)} 早就按 owner 过滤了（非 admin 只看到自己的项目），
+     * 但详情 / 子资源 / 写操作走的是上面那个 {@link #require(String)} —— 它**只查存在**。
+     * 两者口径不一致的后果：任何登录用户只要拿到（或猜到）项目 id，就能：
+     * <ul>
+     *   <li>读别人项目的全部内容（剧本、分镜、日志、产物）</li>
+     *   <li><b>触发别人的流水线 —— 直接消耗别人的积分</b></li>
+     *   <li>删除别人的项目（连同已生成的产物）</li>
+     * </ul>
+     * 列表过滤了、详情没过滤，等于没过滤。
+     *
+     * <p>放行规则：ADMIN 可访问任何项目（管理需要）；其余用户必须是项目 owner。
+     * 项目实体上的 {@code teamId} 目前**从未被写入**（预留字段），所以不参与判定 ——
+     * 将来启用团队共享时，这里就是加"同团队成员可访问"的唯一位置。
+     *
+     * <p>⚠ 只在 **HTTP 请求线程**里调用（依赖 {@code CurrentUser} 线程上下文）。
+     * 流水线等异步路径请继续用 {@link #require(String)}，那里没有当前用户。
+     */
+    public DramaProject requireOwned(String projectId) {
+        DramaProject p = require(projectId);
+        AppUser u = CurrentUser.require();
+        if (u.getRole() == AppUser.Role.ADMIN) {
+            return p;
+        }
+        if (!Objects.equals(p.getOwnerId(), u.getId())) {
+            throw new CurrentUser.ForbiddenException(
+                    "项目 " + projectId + " 不属于当前用户（owner=" + p.getOwnerId() + "）");
+        }
+        return p;
     }
 
     /** 生产队列：**按 11 道工序本地补齐**，而不是指望后端给出 stages 字段。 */

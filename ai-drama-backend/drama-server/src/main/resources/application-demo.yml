@@ -36,3 +36,9 @@ spring:
 drama:
   # 演示档产物单独存放：./data-demo（相对运行目录 drama-server/）
   data-dir: ./data-demo
+  billing:
+    # ★ 演示档：显式打开"模拟支付"通道。
+    #   指的是：POST /credits/topup 下单即标记 PAID 并立刻到账；订阅套餐的"首月赠送"
+    #   积分照常发放。默认档（生产形态）必须保持关闭 —— 否则任何登录用户都能给自己印钱，
+    #   而账本对账恒等式**照样成立**（走的是正规入账入口），从账面上看不出问题。
+    simulated-payment: true

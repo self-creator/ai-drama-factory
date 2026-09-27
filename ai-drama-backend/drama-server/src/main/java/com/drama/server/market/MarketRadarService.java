@@ -73,6 +73,10 @@ public class MarketRadarService {
                 : snapshotRepo.findByCollectedDateOrderByRankAsc(prev);
 
         long daysBehind = ChronoUnit.DAYS.between(latest, LocalDate.now());
+        // ★ 基准与最新快照的间隔。>1 说明中间有采集缺口 —— 那时"新上榜/排名变化"实际是
+        //   这 N 天的**累计**变化，而不是"昨天→今天"的单日变化。不披露它，界面会把
+        //   跨天累计读成单日变化（也是一种编造：数据是真的，口径是错的）。
+        long baselineGap = prev == null ? 0L : ChronoUnit.DAYS.between(prev, latest);
         Set<String> sources = new LinkedHashSet<>(snapshotRepo.distinctSourcesOfDate(latest));
         boolean usedSeed = sources.stream().anyMatch(MarketRadarService::isSeed);
 
@@ -86,13 +90,17 @@ public class MarketRadarService {
         if (prev == null) {
             notes.add("这是第一份市场快照，还没有前一天的对比基准，因此"
                     + "「新上榜」「排名变化」暂不输出（不是没有变化，是无法判断）。");
+        } else if (baselineGap > 1) {
+            notes.add("本次对比的基准是 " + prev + "，与最新快照（" + latest + "）相隔 "
+                    + baselineGap + " 天 —— 中间有采集缺口，下面的「新上榜 / 排名变化」是这 "
+                    + baselineGap + " 天的**累计**变化，不是「昨天→今天」的单日变化。");
         }
         if (daysBehind > 1) {
             notes.add("最近一次采集在 " + latest + "，距今 " + daysBehind + " 天，数据已不新鲜。");
         }
 
         out.put("hasData", true);
-        out.put("freshness", freshness(latest, daysBehind, today.size(), sources, usedSeed));
+        out.put("freshness", freshness(latest, daysBehind, today.size(), sources, usedSeed, prev, baselineGap));
         out.put("sources", sourcesView(sources));
         out.put("platformBreakdown", platformBreakdown(today));
         out.put("topGenres", topGenres(today));
@@ -105,9 +113,15 @@ public class MarketRadarService {
     }
 
     private Map<String, Object> freshness(LocalDate latest, long daysBehind, int count,
-                                          Set<String> sources, boolean usedSeed) {
+                                          Set<String> sources, boolean usedSeed,
+                                          LocalDate baseline, long baselineGap) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("latestDate", latest);
+        // ★ 用了空串哨兵而不是 null：全局 spring.jackson.default-property-inclusion=non_null
+        //   会把 null 值整个丢掉，"键在但为空"与"键根本不存在"必须能被区分（README §2.15）。
+        m.put("baselineDate", baseline == null ? "" : baseline.toString());
+        m.put("baselineGapDays", baselineGap);
+        m.put("comparable", baseline != null);
         m.put("daysBehind", daysBehind);
         m.put("isFresh", daysBehind <= 1);
         m.put("itemCount", count);

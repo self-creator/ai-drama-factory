@@ -106,7 +106,7 @@ public class AnalyticsController {
     @GetMapping("/projects/{id}/overview")
     public Map<String, Object> overview(@PathVariable String id) {
         CurrentUser.require();
-        DramaProject p = dramaService.require(id);
+        DramaProject p = dramaService.requireOwned(id);
         List<AnalyticsSnapshot> snaps = snapshotRepo.findByProjectIdOrderByStatDateAsc(id);
 
         long views = 0;
@@ -178,7 +178,7 @@ public class AnalyticsController {
     public Map<String, Object> trend(@PathVariable String id,
                                      @RequestParam(defaultValue = "30") int days) {
         CurrentUser.require();
-        dramaService.require(id);
+        dramaService.requireOwned(id);
 
         int window = Math.max(1, Math.min(days, 365));
         LocalDate from = LocalDate.now().minusDays(window - 1L);
@@ -235,7 +235,7 @@ public class AnalyticsController {
     public Map<String, Object> dropoff(@PathVariable String id,
                                        @RequestParam(required = false) Integer episodeNo) {
         CurrentUser.require();
-        dramaService.require(id);
+        dramaService.requireOwned(id);
 
         List<AnalyticsDropoff> drops = episodeNo == null
                 ? dropoffRepo.findByProjectIdOrderByEpisodeNoAscSceneNoAsc(id)
@@ -271,7 +271,7 @@ public class AnalyticsController {
     @GetMapping("/projects/{id}/platforms")
     public Map<String, Object> platforms(@PathVariable String id) {
         CurrentUser.require();
-        dramaService.require(id);
+        dramaService.requireOwned(id);
         List<AnalyticsSnapshot> snaps = snapshotRepo.findByProjectIdOrderByStatDateAsc(id);
 
         Map<String, Map<String, Object>> merged = new LinkedHashMap<>();

@@ -82,7 +82,8 @@ public class DramaController {
     /** 启动全流程生产（异步）。 */
     @PostMapping("/{id}/start")
     public Map<String, Object> start(@PathVariable String id) {
-        CurrentUser.require();
+        // ★ 先校验归属：start 会消耗**项目 owner** 的积分，越权触发 = 花别人的钱
+        dramaService.requireOwned(id);
         DramaProject p = dramaService.start(id, CurrentUser.requireId());
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("projectId", p.getId());
@@ -100,7 +101,8 @@ public class DramaController {
     @PostMapping("/{id}/retry")
     public Map<String, Object> retry(@PathVariable String id,
                                      @RequestParam(required = false) String fromStage) {
-        CurrentUser.require();
+        // ★ 同上：retry 也会消耗 owner 的积分，并覆盖其已生成的产物
+        dramaService.requireOwned(id);
         StageKey from = StageKey.parse(fromStage);
         DramaProject p = dramaService.retry(id, from, CurrentUser.requireId());
         Map<String, Object> out = new LinkedHashMap<>();
@@ -118,7 +120,7 @@ public class DramaController {
     }
 
     private Map<String, Object> detailView(String id) {
-        DramaProject p = dramaService.require(id);
+        DramaProject p = dramaService.requireOwned(id);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("id", p.getId());
         out.put("title", p.getTitle());
@@ -144,7 +146,9 @@ public class DramaController {
     /** 生产队列（含 11 道工序状态——本地补齐，不依赖后端 stages 字段）。 */
     @GetMapping("/{id}/queue")
     public Map<String, Object> queue(@PathVariable String id) {
-        CurrentUser.require();
+        // queue 本身只读，但它内部走的是 require(id)（只查存在、不校验归属），
+        // 所以这里必须显式拦一道，否则它会成为越权读项目的旁路。
+        dramaService.requireOwned(id);
         return dramaService.queue(id);
     }
 
@@ -159,7 +163,7 @@ public class DramaController {
     @GetMapping("/{id}/episodes")
     public List<Map<String, Object>> episodes(@PathVariable String id) {
         CurrentUser.require();
-        dramaService.require(id);
+        dramaService.requireOwned(id);
         return dramaService.episodesWithScenes(id);
     }
 
@@ -172,7 +176,7 @@ public class DramaController {
     @GetMapping("/{id}/episodes/{eid}/scenes")
     public List<Map<String, Object>> scenes(@PathVariable String id, @PathVariable String eid) {
         CurrentUser.require();
-        dramaService.require(id);
+        dramaService.requireOwned(id);
         for (Map<String, Object> ep : dramaService.episodesWithScenes(id)) {
             if (eid.equals(ep.get("id"))) {
                 @SuppressWarnings("unchecked")
@@ -195,7 +199,7 @@ public class DramaController {
                                       @RequestParam(required = false) String type) {
         CurrentUser.require();
         List<MediaAsset> assets = dramaService.assets(id, type);
-        DramaProject p = dramaService.require(id);
+        DramaProject p = dramaService.requireOwned(id);
 
         List<Map<String, Object>> items = new ArrayList<>();
         for (MediaAsset a : assets) {
@@ -233,7 +237,7 @@ public class DramaController {
     public List<Map<String, Object>> logs(@PathVariable String id,
                                           @RequestParam(required = false) String level) {
         CurrentUser.require();
-        dramaService.require(id);
+        dramaService.requireOwned(id);
         List<TaskLog> logs = (level == null || level.isBlank())
                 ? logRepo.findByProjectIdOrderByCreatedAtAsc(id)
                 : logRepo.findByProjectIdAndLevelOrderByCreatedAtDesc(id, level.toUpperCase());
@@ -260,7 +264,7 @@ public class DramaController {
     @GetMapping("/{id}/progress")
     public Map<String, Object> progress(@PathVariable String id) {
         CurrentUser.require();
-        dramaService.require(id);
+        dramaService.requireOwned(id);
         return progressService.snapshotOf(id);
     }
 
@@ -270,6 +274,8 @@ public class DramaController {
                                       @RequestParam(defaultValue = "true") boolean purgeFiles) {
         AuthFilter.requireRole(com.drama.server.model.entity.AppUser.Role.ADMIN,
                 com.drama.server.model.entity.AppUser.Role.EDITOR);
+        // ★ 删除不可逆（连产物一起清），越权删除 = 直接毁掉别人的东西
+        dramaService.requireOwned(id);
         return dramaService.delete(id, purgeFiles);
     }
 

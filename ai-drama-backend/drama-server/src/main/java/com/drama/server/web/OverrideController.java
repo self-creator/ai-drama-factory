@@ -58,7 +58,7 @@ public class OverrideController {
     @GetMapping("/{id}/overrides/contracts")
     public Map<String, Object> contracts(@PathVariable String id) {
         CurrentUser.require();
-        dramaService.require(id);
+        dramaService.requireOwned(id);
         List<Map<String, Object>> contracts = overrideService.contracts();
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("items", contracts);
@@ -70,7 +70,7 @@ public class OverrideController {
     @GetMapping("/{id}/overrides")
     public Map<String, Object> list(@PathVariable String id) {
         CurrentUser.require();
-        dramaService.require(id);
+        dramaService.requireOwned(id);
         List<Map<String, Object>> items = overrideService.listView(id);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("items", items);
@@ -154,6 +154,8 @@ public class OverrideController {
     @PostMapping("/{id}/stages/{stage}/apply")
     public Map<String, Object> apply(@PathVariable String id, @PathVariable String stage) {
         AuthFilter.requireRole(AppUser.Role.ADMIN, AppUser.Role.EDITOR);
+        // ★ 人工覆盖会改写项目产物并触发续跑（同样消耗 owner 的积分）
+        dramaService.requireOwned(id);
         return dramaService.applyManual(id, StageKey.parse(stage), CurrentUser.requireId());
     }
 

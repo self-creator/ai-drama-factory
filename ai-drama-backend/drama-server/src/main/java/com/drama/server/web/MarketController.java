@@ -286,7 +286,7 @@ public class MarketController {
         if (projectId == null || projectId.isBlank()) {
             throw new IllegalArgumentException("projectId 不能为空");
         }
-        dramaService.require(projectId);
+        dramaService.requireOwned(projectId);
 
         MarketOwnObservation o = new MarketOwnObservation();
         o.setProjectId(projectId);

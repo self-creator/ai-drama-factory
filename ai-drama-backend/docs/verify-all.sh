@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # =============================================================================
-# 一把梭总验：启动 demo 档 → ① API 全量扫荡  ② 前端真浏览器逐页巡检  → 清理
+# 一把梭总验：启动 demo 档 → ① API 全量扫荡  ② 前端真浏览器逐页巡检  ③ 安全门禁  → 清理
 #
 # 用法： bash docs/verify-all.sh
 #
-# 三个脚本的分工：
+# 四个脚本的分工：
 #   verify-demo-e2e.sh     —— 后端侧：11 道工序是否跑到 COMPLETED、成片是否真有音轨、分发是否可发
 #   verify-api-sweep.py    —— 接口侧：把前端 api/*.js 里的每个调用都在真后端上打一遍
 #   ui-sweep.mjs           —— 页面侧：用本机 Edge headless 逐页打开，抓控制台报错/4xx/空白页
-#   本脚本                 —— 把后两者串起来跑（它们自己不负责起服务）
+#   verify-security.sh     —— 安全侧：认证/越权/模拟支付闸门/金额服务端推导（零成本，只写 1 积分）
+#   本脚本                 —— 把后三者串起来跑（它们自己不负责起服务）
 #
 # 沙箱约束：启动 + 测试 + 清理必须写在同一次进程调用内（trap EXIT 收口）。
 # =============================================================================
@@ -26,7 +27,7 @@ API=http://127.0.0.1:8080/api
 LOG=/tmp/drama-all
 
 rm -rf "$LOG"; mkdir -p "$LOG"
-RC_API=0; RC_UI=0
+RC_API=0; RC_UI=0; RC_SEC=0
 
 cleanup() {
   echo; echo "--- 清理进程 ---"
@@ -79,6 +80,13 @@ echo "=== ② 前端真浏览器巡检（Edge headless，逐页打开）==="
 "$NODE" "$ROOT/docs/ui-sweep.mjs" --app http://127.0.0.1:5173 2>&1 | tee "$LOG/ui-sweep.txt" | tail -45
 RC_UI=${PIPESTATUS[0]}
 
+# ---------------------------------------------------------------- ③ 安全门禁（demo 档口径）
+# 复用上面已起的 8080 实例；demo 档会写 1 积分（作为充值闸门的正向证据），可接受。
+echo
+echo "=== ③ 安全门禁（认证 / 垂直越权 / 水平越权 / 模拟支付闸门 / 金额服务端推导）==="
+EXPECT_PROFILE=demo BASE=http://127.0.0.1:8080 bash "$ROOT/docs/verify-security.sh" 2>&1 | tee "$LOG/security.txt" | tail -30
+RC_SEC=${PIPESTATUS[0]}
+
 # ---------------------------------------------------------------- 汇总
 echo
 echo "============================================================"
@@ -86,6 +94,7 @@ echo "  总验结果"
 echo "============================================================"
 [ "$RC_API" -eq 0 ] && echo "  ✔ API 全量扫荡：全绿" || echo "  ✘ API 全量扫荡：有失败（见 $LOG/api-sweep.txt）"
 [ "$RC_UI"  -eq 0 ] && echo "  ✔ 前端逐页巡检：全绿" || echo "  ✘ 前端逐页巡检：有问题页（见 $LOG/ui-sweep.txt）"
+[ "$RC_SEC" -eq 0 ] && echo "  ✔ 安全门禁：全绿"     || echo "  ✘ 安全门禁：有失败（见 $LOG/security.txt）"
 echo "  日志目录：$LOG/"
 echo
-exit $([ "$RC_API" -eq 0 ] && [ "$RC_UI" -eq 0 ] && echo 0 || echo 1)
+exit $([ "$RC_API" -eq 0 ] && [ "$RC_UI" -eq 0 ] && [ "$RC_SEC" -eq 0 ] && echo 0 || echo 1)

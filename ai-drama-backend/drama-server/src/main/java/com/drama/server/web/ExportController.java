@@ -70,7 +70,7 @@ public class ExportController {
     @GetMapping("/{id}/export/film/{eid}")
     public ResponseEntity<Resource> film(@PathVariable String id, @PathVariable String eid) {
         CurrentUser.require();
-        dramaService.require(id);
+        dramaService.requireOwned(id);
         Map<String, Object> ep = episodeOf(id, eid);
         if (ep == null) {
             throw new IllegalArgumentException("该集不存在: " + eid + "（项目 " + id + "）");
@@ -104,7 +104,7 @@ public class ExportController {
     @GetMapping("/{id}/assets/{aid}/download")
     public ResponseEntity<Resource> assetDownload(@PathVariable String id, @PathVariable String aid) {
         CurrentUser.require();
-        dramaService.require(id);
+        dramaService.requireOwned(id);
         MediaAsset asset = dramaService.assets(id, null).stream()
                 .filter(a -> aid.equals(a.getId()))
                 .findFirst()
@@ -125,7 +125,7 @@ public class ExportController {
     @GetMapping("/{id}/export/package")
     public ResponseEntity<Resource> packageZip(@PathVariable String id) {
         CurrentUser.require();
-        var project = dramaService.require(id);
+        var project = dramaService.requireOwned(id);
         List<MediaAsset> assets = dramaService.assets(id, null);
 
         Path tmp = null;

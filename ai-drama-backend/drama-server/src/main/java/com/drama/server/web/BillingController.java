@@ -19,6 +19,7 @@ import com.drama.server.model.entity.AppUser;
 import com.drama.server.repo.AppUserRepository;
 import com.drama.server.security.AuthFilter;
 import com.drama.server.security.CurrentUser;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -61,6 +62,22 @@ public class BillingController {
     private final BillingEarningSettlementRepository settleRepo;
     private final CreditService creditService;
     private final AppUserRepository userRepo;
+
+    /**
+     * ★ 模拟支付闸门 —— **默认关闭**，这是本域最重要的一道金额安全开关。
+     *
+     * <p>本项目的"支付通道"是模拟的：充值下单即标记 {@code PAID} 并立刻加积分。
+     * 它**绝不能在生产默认档生效** —— 否则任何登录用户都能给自己无限印钱，而且
+     * 接口全绿、账本对账恒等式照样成立（因为走的是正规 {@code topUp()} 入口、落了正规流水，
+     * 从账面上完全看不出问题）。所以默认 false，此时**显式失败**并说明原因；
+     * 只有演示档（{@code application-demo.yml}）才显式打开。
+     */
+    @Value("${drama.billing.simulated-payment:false}")
+    private boolean simulatedPayment;
+
+    /** 单笔充值上限（防"一次充到溢出/一次充成天文数字"）。 */
+    @Value("${drama.billing.max-topup-credits:1000000}")
+    private long maxTopupCredits;
 
     public BillingController(BillingPlanRepository planRepo, BillingSubscriptionRepository subRepo,
                              BillingCreditTxnRepository txnRepo, BillingTopupOrderRepository topupRepo,
@@ -235,9 +252,12 @@ public class BillingController {
         subRepo.save(sub);
 
         // ④ 只有首次订阅该套餐才发积分，且必须落 PLAN_GRANT 流水（不能直接改余额）
+        //    ★ 赠送积分同样是"凭空发钱"（等价于免费拿钱），必须与充值共用**同一个**模拟支付闸门：
+        //      闸门关闭时订阅照常建立，但**不发放**赠送积分，并在响应里明确说明 —— 不许静默照发。
+        boolean grantAllowedNow = grantAllowed && simulatedPayment;
         long balanceAfter;
         long granted = 0L;
-        if (grantAllowed) {
+        if (grantAllowedNow) {
             balanceAfter = creditService.planGrant(
                     userId, plan.getMonthlyCredits(), plan.getCode(), plan.getName());
             granted = plan.getMonthlyCredits();
@@ -248,11 +268,16 @@ public class BillingController {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("subscription", subView(sub));
         out.put("creditsGranted", granted);
-        out.put("granted", grantAllowed);
+        out.put("granted", grantAllowedNow);
         out.put("balanceAfter", balanceAfter);
-        out.put("firstGrant", grantAllowed);
-        if (grantAllowed) {
+        out.put("firstGrant", grantAllowedNow);
+        if (grantAllowedNow) {
             out.put("note", "首月赠送 " + plan.getMonthlyCredits() + " 积分已到账");
+        } else if (grantAllowed) {
+            // 本应发放、但闸门关着 —— 必须说清楚，别让它看起来像"此前已经领过"
+            out.put("grantBlocked", true);
+            out.put("grantNote", "本环境未接入真实支付渠道：订阅已建立，但**未发放**首月赠送积分"
+                    + "（演示环境用 --drama.billing.simulated-payment=true 显式开启模拟支付）");
         } else {
             out.put("grantNote", "该套餐的赠送积分此前已领取过，本次不再重复发放");
             claimed.ifPresent(t -> {
@@ -407,20 +432,34 @@ public class BillingController {
         return out;
     }
 
-    /** 充值下单（模拟：直接标记 PAID 并到账）。 */
+    /**
+     * 充值下单并到账。
+     *
+     * <p>★ 闸门：本项目的支付通道是**模拟**的（下单即标记 PAID、立即加积分），所以整条链路
+     * 只在显式开启 {@code drama.billing.simulated-payment=true} 的环境（演示档）可用。
+     * 默认档下**显式失败** —— 否则任何登录用户都能给自己印钱，而且因为走的是正规
+     * {@code topUp()} 入口、落了正规流水，**账本对账仍然平**，从账面上完全看不出来。
+     */
     @PostMapping("/credits/topup")
     public Map<String, Object> topup(@RequestBody Map<String, Object> body) {
-        CurrentUser.require();
         String userId = CurrentUser.requireId();
+        requireSimulatedPayment("充值到账");
+
         long credits = longOf(body, "credits", 0);
         if (credits <= 0) {
             throw new IllegalArgumentException("充值积分数必须为正数");
+        }
+        if (credits > maxTopupCredits) {
+            throw new IllegalArgumentException("单笔充值不得超过 " + maxTopupCredits
+                    + " 积分（收到 " + credits + "）；上限由 drama.billing.max-topup-credits 配置");
         }
 
         BillingTopupOrder order = new BillingTopupOrder();
         order.setUserId(userId);
         order.setCredits(credits);
-        order.setAmountCents(longOf(body, "amountCents", credits * 100));
+        // ★ 记账金额一律由服务端按积分单价推导，**不接受客户端指定**：
+        //   否则可以"充 10000 积分、只记 1 分钱"，收入看板随即失真。
+        order.setAmountCents(Math.multiplyExact(credits, 100L));
         order.setChannel(str(body, "channel") != null ? str(body, "channel") : "mock");
         order.setStatus(BillingTopupOrder.Status.PAID.name());
         order.setPaidAt(Instant.now());
@@ -433,6 +472,20 @@ public class BillingController {
         out.put("order", orderView(order));
         out.put("balanceAfter", balanceAfter);
         return out;
+    }
+
+    /**
+     * 模拟支付闸门：没显式开启就**明确拒绝**，绝不"看起来成功了其实在印钱"。
+     *
+     * <p>为什么要在服务端拦而不是靠前端不显示按钮：前端可以绕过，而且演示环境的
+     * 按钮天然存在。判据必须是服务端配置。
+     */
+    private void requireSimulatedPayment(String action) {
+        if (!simulatedPayment) {
+            throw new IllegalStateException(
+                    "本环境未接入真实支付渠道，已拒绝「" + action + "」"
+                    + "（演示环境请用 --drama.billing.simulated-payment=true 显式开启模拟通道）");
+        }
     }
 
     /** 我的充值订单。 */

@@ -16,31 +16,49 @@
 #   §5 豁免自律：每条豁免必须有 ≥10 字的理由；理由为空或清单项在源码里不存在 → 直接红
 #
 # 用法：
-#   bash docs/verify-api-coverage.sh              # 期望全绿
+#   bash docs/verify-api-coverage.sh              # 期望全绿（demo 档）
 #   bash docs/verify-api-coverage.sh --falsify    # 反打：断言反转，**必须变红**
 #   BASE=http://127.0.0.1:8080 bash docs/verify-api-coverage.sh
+#   EXPECT_PROFILE=default BASE=http://127.0.0.1:8081 bash docs/verify-api-coverage.sh
 #
-# 前置：后端以 demo 档启动。
+# ★ 档位前提（**必须显式声明**，否则会在默认档变成狼来了）
+#   本脚本 §2 断言"非豁免端点非空"。demo 档里这些数据大半是 DemoDataBackfill 播种出来的：
+#   换到默认档（不跑播种）必然有若干端点为**空**——那是"没有数据"这个事实，不是接口 bug。
+#   若不加区分，同一条断言在默认档恒红（误报），而**误报与没牙一样有害**：人会开始无视红色。
+#   ⇒ 空只在 EXPECT_PROFILE=default 下降级为 SKIP，且必须同时满足：
+#      ① 逐个打印"为空端点"清单（差异必须可见，不许静默吞掉）
+#      ② 断言非空端点数量 ≥ 下限（防止"默认档全空却全绿"这种反向放水）
+#   §3 形状恒定 / §4 负例 / §5 豁免自律 / §6 静态 lint / §7 终态守恒 **与档位无关**，
+#   两档一律严格 —— 只有"有没有数据"随档位变，"接口对不对"不随档位变。
+#
+# 前置：demo 档（默认）；默认档需显式 EXPECT_PROFILE=default。
 # =============================================================================
 set -u
 BASE="${BASE:-http://127.0.0.1:8080}"
 PY="${PY:-python}"
 DEMO_USER="${DEMO_USER:-admin}"
 DEMO_PASS="${DEMO_PASS:-admin123}"
+# demo（默认）| default —— 决定 §2 的"空"是 FAIL 还是 SKIP。见头部"档位前提"。
+EXPECT_PROFILE="${EXPECT_PROFILE:-demo}"
 
 FALSIFY=0
 for a in "$@"; do
   case "$a" in
     --falsify) FALSIFY=1 ;;
-    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,40p' "$0"; exit 0 ;;
     *) echo "未知参数：$a" >&2; exit 2 ;;
   esac
 done
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-export BASE DEMO_USER DEMO_PASS FALSIFY WB_ROOT="$ROOT"
+case "$EXPECT_PROFILE" in
+  demo|default) ;;
+  *) echo "EXPECT_PROFILE 只接受 demo / default，收到：$EXPECT_PROFILE" >&2; exit 2 ;;
+esac
 
-echo "全量接口覆盖门禁   BASE=$BASE$( [ "$FALSIFY" = 1 ] && echo '   [反打模式：断言全部反转，期望变红]' )"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+export BASE DEMO_USER DEMO_PASS FALSIFY EXPECT_PROFILE WB_ROOT="$ROOT"
+
+echo "全量接口覆盖门禁   BASE=$BASE   档位前提=$EXPECT_PROFILE$( [ "$FALSIFY" = 1 ] && echo '   [反打模式：断言全部反转，期望变红]' )"
 echo
 
 "$PY" - <<'PY'
@@ -51,6 +69,8 @@ import urllib.request, urllib.error
 BASE = os.environ["BASE"]
 ROOT = os.environ["WB_ROOT"]
 FALSIFY = os.environ.get("FALSIFY") == "1"
+# demo | default —— 决定 §2 的"空"是 FAIL 还是 SKIP（见脚本头部"档位前提"）
+PROFILE = os.environ.get("EXPECT_PROFILE", "demo")
 
 _op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -191,6 +211,8 @@ def harvest():
     projs = _arr(json.loads(raw))
     done = [x for x in projs if x.get("status") == "COMPLETED" and (x.get("episodeCount") or 0) > 0]
     ids["project"] = (done[0] if done else projs[0])["id"]
+    # 有没有"跑完 COMPOSE 的项目"：默认档（mock 成片无音轨）必然没有 ⇒ 成片类端点无从判定
+    ids["hasCompleted"] = bool(done)
 
     # 有排期单的项目（用来验 /dramas/{id}/distributions 非空，而不是豁免它）
     st, raw, _ = req("GET", "/api/distributions", TOKEN)
@@ -284,26 +306,72 @@ res("豁免项必须都是 GET 端点（不把写操作偷偷放进豁免清单�
     all(p in claimed for p in EXEMPT))
 
 # ================================================================== §2 有数据
-hdr("2. 有数据：非豁免端点必须 200 且非空")
+# 路径 id 来自"可能为空的父列表"的端点：默认档父列表为空 ⇒ 合法 id 无从构造（subst 只能退化
+# 成占位符）⇒ 返回 400 是**"无从判定"**，不是"接口坏了"。demo 档父资源非空，一律严格。
+ID_DEPENDENT = {
+    # 排期单列表为空 ⇒ 拿不到合法 distribution id
+    "/api/distributions/{id}": bool(IDS.get("distribution")),
+    # 没有 COMPLETED 项目 ⇒ 没有成片（filmUri 为空），导出必然 400
+    "/api/dramas/{id}/export/film/{eid}": bool(IDS.get("hasCompleted")),
+}
+
+hdr("2. 有数据：非豁免端点必须 200 且非空"
+    + ("（默认档：'空'降级为 SKIP，但清单必须打印）" if PROFILE == "default" else ""))
 empty_ones = []
+skipped_ones = []
 for cls, verb, path in GETS:
     if path in EXEMPT:
         continue
     up = subst(path) + QUERY.get(path, "")
     st, body, ct = req("GET", up, TOKEN)
+    # ★ HTTP 错与档位无关：不论是 demo 还是默认档，接口返回 4xx/5xx 都必须是 FAIL。
+    #   唯一的例外是"父资源为空 ⇒ 路径参数无从构造"（ID_DEPENDENT）：默认档下降级为 SKIP。
+    if st != 200:
+        parent_ok = ID_DEPENDENT.get(path)
+        if parent_ok is False and PROFILE == "default" and not FALSIFY:
+            skip("%-52s HTTP%s（父资源为空，合法 id 无从构造）" % (path, st))
+            empty_ones.append(path); skipped_ones.append(path)
+            continue
+        res("%-52s %s" % (path, "HTTP%s %s" % (st, body.decode("utf-8", "replace")[:70])), False)
+        empty_ones.append(path)
+        continue
     if path in BINARY:
         need = BINARY[path]
-        good = (st == 200 and len(body) >= need)
-        d = "%s bytes" % len(body)
-    else:
-        if st != 200:
-            good, d = False, "HTTP%s %s" % (st, body.decode("utf-8", "replace")[:70])
+        if len(body) >= need:
+            res("%-52s %s bytes" % (path, len(body)), True)
+        elif PROFILE == "default" and not FALSIFY:
+            skip("%-52s %s bytes（默认档未真合成，mock 成片为占位）" % (path, len(body)))
+            empty_ones.append(path); skipped_ones.append(path)
         else:
-            is_empty, d = emptiness(body)
-            good = not is_empty
-    res("%-52s %s" % (path, d), good)
-    if not good:
-        empty_ones.append(path)
+            res("%-52s %s bytes" % (path, len(body)), False)
+            empty_ones.append(path)
+    else:
+        is_empty, d = emptiness(body)
+        if is_empty and PROFILE == "default" and not FALSIFY:
+            skip("%-52s %s（默认档无演示播种数据）" % (path, d))
+            empty_ones.append(path); skipped_ones.append(path)
+        else:
+            res("%-52s %s" % (path, d), not is_empty)
+            if is_empty:
+                empty_ones.append(path)
+
+# ★ 档位差异必须**可见**：默认档下为空的端点逐条列出。
+#   把"空"降级成 SKIP 是为了不误报，但**绝不能顺手把差异藏起来** ——
+#   否则"默认档看着全绿"就变成新的假象（换了个方向的橡皮图章）。
+if not FALSIFY:
+    if PROFILE == "default":
+        print()
+        print("     档位差异：以下 %d 个端点在默认档为空 —— 因为没有演示播种数据，不是接口 bug：" % len(empty_ones))
+        for p in empty_ones:
+            print("       - %s" % p)
+        # 下限断言：防止"默认档下所有端点都空、却门禁全绿"这种反向放水
+        judged = len([e for e in GETS if e[2] not in EXEMPT])
+        nonempty = judged - len(empty_ones)
+        res("默认档非空端点 %d/%d ≥ 下限 40（防止'全空却全绿'的反向放水）" % (nonempty, judged),
+            nonempty >= 40)
+    else:
+        print()
+        res("demo 档下不应出现空端点（空 = 播种/链路 bug，而非环境差异）", not empty_ones)
 
 # 豁免项也要检查"形状"：空可以，但字段不能缺
 hdr("2b. 豁免端点的形状（空是事实，但字段必须齐全）")
@@ -515,6 +583,11 @@ if FAIL == 0:
     print("\033[32mPASS=%d FAIL=%d SKIP=%d\033[0m" % (PASS, FAIL, SKIP))
 else:
     print("\033[31mPASS=%d FAIL=%d SKIP=%d\033[0m" % (PASS, FAIL, SKIP))
+# SKIP 只在"默认档没有播种数据"时出现 —— 它**不等于**"这项没问题"，而是"这项在本档无从判定"。
+# 数据面的权威判据仍是 demo 档（那里 0 SKIP 才是真全绿），所以这里必须显式提醒。
+if SKIP > 0:
+    print("\033[33m注：%d 项因'默认档无演示播种数据'而 SKIP；数据面的完整判据请回 demo 档跑"
+          "（EXPECT_PROFILE=demo，期望 0 SKIP）\033[0m" % SKIP)
 sys.exit(1 if FAIL else 0)
 PY
 
@@ -536,6 +609,6 @@ if [ "$FALSIFY" = 1 ]; then
   echo "反打模式：门禁**没有**变红 ✗（断言可能是恒真的装饰）"; exit 1
 fi
 if [ "$RC" -eq 0 ]; then
-  echo "全量接口覆盖门禁：全绿 ✓"; exit 0
+  echo "全量接口覆盖门禁：全绿 ✓（档位前提=$EXPECT_PROFILE）"; exit 0
 fi
 echo "全量接口覆盖门禁：有 FAIL ✗"; exit 1

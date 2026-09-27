@@ -10,14 +10,23 @@
 #   5. 成片复验门（§1.1）：mock 失败必须是"不含音轨"，而不是静默 COMPLETED
 #   6. 无数据不造假（§3.2）：analytics/market 无数据时 hasData=false
 #   7. 计费对账恒等式：余额 = Σ(IN) − Σ(OUT)
+#   8. 运行时环境可核验：/api/admin/health 必须透出 ffmpeg 解析结果且可用
+#      （防"合成/字幕/BGM/质检各用一个不同版本的 ffmpeg"这种跨档差异）
+#
+# ★ 本脚本**档位无关**：demo 档与默认档都必须全绿。第 4 项就是为此写宽的 ——
+#   默认档（mock 不混流）应 COMPOSE 失败于"不含音轨"，demo 档（DemoProfileConfig 开
+#   synth-media）应 COMPLETED，两种都算通过，绝不把"档位搞错"当失败。
+#   真正的档位差异判据在 docs/verify-api-coverage.sh（它按 EXPECT_PROFILE 区分"空"的语义）。
 #
 # 用法：
-#   BASE=http://127.0.0.1:8080 bash docs/verify-regression-sweep.sh
+#   BASE=http://127.0.0.1:8080 bash docs/verify-regression-sweep.sh   # demo 档
+#   BASE=http://127.0.0.1:8081 bash docs/verify-regression-sweep.sh   # 默认档，同一份断言
 # =============================================================================
 set -u
 BASE="${BASE:-http://127.0.0.1:8080}"
 USER_NAME="${USER_NAME:-admin}"
 PASS="${PASS:-admin123}"
+PY="${PY:-python}"
 
 PASS_CNT=0
 FAIL_CNT=0
@@ -59,6 +68,30 @@ if printf '%s' "$HEALTH" | grep -q '"ScriptGenerator":\[[^]]*silflow'; then
 else
   ng "ScriptGenerator 只登记了 mock —— 请确认 real-model 插件已拷进 plugins/ 并加载"
 fi
+
+# ★ 运行时环境必须可核验（/api/admin/health 的 runtime 段）。
+#   为什么值得一条断言：成片合成 / 字幕 / BGM / 技术质检**全都依赖 ffmpeg**，而它曾经有
+#   4 套各写各的解析逻辑，其中 2 套（真实合成、mock 合成）**没有仓库兜底** ⇒ 同一个进程里
+#   可能同时用到"仓库自带的老 ffmpeg"与"PATH 里的任意版本 ffmpeg"，且启动日志一个字都不提。
+#   现在由宿主 FfmpegPathBootstrap 统一解析（与档位无关）并透出，所以这里断言它确实透出来了。
+#   本断言**两档都必须成立** —— 正是它防"只在 demo 档验过"这件事再发生。
+#   ★ 注意 separators=(",", ":") 显式压紧 JSON —— json.dumps 默认在 `:` 后插空格，
+#   而下面的 grep 模式是紧凑形态，不压紧就会**静默抓空**（本脚本首次写就踩了：两档都红，
+#   看起来像后端没透出 runtime，实则是自己没匹配上）。
+RUNTIME=$(printf '%s' "$HEALTH" | "$PY" -c \
+  'import sys,json;d=json.load(sys.stdin);print(json.dumps(d.get("runtime") or {},ensure_ascii=False,separators=(",",":")))' \
+  2>/dev/null || echo '{}')
+FF_PATH=$(printf '%s' "$RUNTIME" | grep -o '"path":[[:space:]]*"[^"]*"' | head -1 | cut -d'"' -f4)
+FF_SRC=$(printf '%s' "$RUNTIME" | grep -o '"source":[[:space:]]*"[^"]*"' | head -1 | cut -d'"' -f4)
+FF_AVAIL=$(printf '%s' "$RUNTIME" | grep -o '"available":[[:space:]]*[a-z]*' | head -1 | cut -d: -f2 | tr -d ' ')
+PROFILES=$(printf '%s' "$RUNTIME" | grep -o '"profiles":[[:space:]]*\[[^]]*\]' | head -1 | cut -d: -f2- | tr -d ' ')
+say_kv "接口自报档位" "${PROFILES:-?}"
+say_kv "ffmpeg 解析结果" "${FF_PATH:-?}"
+say_kv "ffmpeg 来源" "${FF_SRC:-?}"
+[ -n "${FF_PATH:-}" ] && ok "health 透出了 ffmpeg 解析结果（不再只能翻启动日志）" \
+  || ng "health 未透出 runtime.ffmpeg —— 请确认 FfmpegPathBootstrap 已装配"
+[ "${FF_AVAIL:-}" = "true" ] && ok "宿主与全部插件共用的 ffmpeg 可用（$FF_SRC）" \
+  || ng "ffmpeg 不可用或未报告（available=${FF_AVAIL:-空}）：成片合成/字幕/BGM/技术质检都会失败"
 
 # ★ 基线没被"只可手动指定"的 provider 劫持（本机 H3 预演档就属于这一类）。
 #   它注册了、也出现在 providers 列表里，但**不许**成为默认路由 ——

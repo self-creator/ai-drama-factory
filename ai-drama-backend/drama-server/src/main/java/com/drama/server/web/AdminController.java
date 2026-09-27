@@ -8,6 +8,7 @@ import com.drama.server.billing.repo.BillingProviderRateRepository;
 import com.drama.server.billing.repo.BillingStageChargeRepository;
 import com.drama.server.billing.repo.BillingSubscriptionRepository;
 import com.drama.server.billing.repo.BillingTopupOrderRepository;
+import com.drama.server.config.FfmpegPathBootstrap;
 import com.drama.server.kernel.CapabilityCatalog;
 import com.drama.server.kernel.DramaKernel;
 import com.drama.server.model.entity.AppTeam;
@@ -150,6 +151,9 @@ public class AdminController {
                 (m, e) -> m.put(e.getKey().simpleName(), e.getValue()),
                 LinkedHashMap::putAll));
         out.put("plugins", pluginRegistry.snapshot());
+        // 运行时环境（档位 + ffmpeg 解析结果）—— 把"demo 档/默认档用的不是同一个东西"
+        // 这类隐式差异变成接口可读的事实，而不是只能翻启动日志。见 FfmpegPathBootstrap。
+        out.put("runtime", FfmpegPathBootstrap.snapshot());
         return out;
     }
 

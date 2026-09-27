@@ -7,10 +7,6 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Component;
 
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
-
 /**
  * demo 档启动配置：把插件侧需要的开关**桥接成 System property**。
  *
@@ -24,14 +20,16 @@ import java.nio.file.Paths;
  * 宿主 classloader 扫不到 ⇒ 静默不加载，没有任何报错。改成一个普通 Bean 就绕开了这个坑：
  * 它在应用 classpath 上必定被装配，且生命周期远早于 COMPOSE 阶段的插件调用。
  *
- * <p>做两件事（都只在 demo 档、且只在用户没显式指定时才动手）：
- * <ol>
+ * <p><b>本类只做一件与「演示语义」强绑定的事</b>：
+ * <ul>
  *   <li>{@code drama.demo.synth-media=true}：让 mock 合成器产出**带音轨**的小成片，
  *       使 11 道工序一路跑到 COMPLETED。默认档完全不受影响（仍是 §1.1 复验门拒绝的无声成片）。</li>
- *   <li>{@code drama.model.ffmpeg-path}：兜底定位仓库自带的 {@code .tools/ffmpeg/ffmpeg.exe}。
- *       yml 里这个键是空串，插件 {@code ctx.config(...)} 拿不到就退回裸命令 {@code ffmpeg}，
- *       PATH 里没有就静默失败——这里补一次绝对路径。</li>
- * </ol>
+ * </ul>
+ *
+ * <p>⚠ 曾经它还兼职「兜底定位仓库自带 ffmpeg」。那件事**不该挂在 demo 档上** ——
+ * 它是环境适配、不制造假数据，而且默认档同样需要（否则默认档的成片合成会落到 PATH 里的
+ * 任意版本 ffmpeg，与字幕/BGM 用的仓库自带版本不一致）。现已抽到与档位无关的
+ * {@link FfmpegPathBootstrap}，启动日志里的 {@code [ffmpeg] 解析结果=…} 由它打印。
  */
 @Component
 @Profile("demo")
@@ -45,10 +43,8 @@ public class DemoProfileConfig {
     @PostConstruct
     void bridgePluginFlags() {
         boolean synth = setIfAbsent("drama.demo.synth-media", "DRAMA_DEMO_SYNTH_MEDIA", "true");
-        String ffmpeg = ensureFfmpegPath();
 
-        log.warn("[demo] 演示档已启用 → 合成带音轨的成片={}；插件产物目录={}；ffmpeg={}",
-                synth ? "开" : "关", dataDir, ffmpeg == null ? "(未指定，依赖 PATH)" : ffmpeg);
+        log.warn("[demo] 演示档已启用 → 合成带音轨的成片={}；插件产物目录={}", synth ? "开" : "关", dataDir);
         if (!synth) {
             log.warn("[demo] 合成音轨开关未打开 ⇒ COMPOSE 会被成片复验门拒绝（与默认档一致）");
         }
@@ -64,26 +60,5 @@ public class DemoProfileConfig {
             effective = System.getenv(envVar);
         }
         return "true".equalsIgnoreCase(String.valueOf(effective));
-    }
-
-    /** 兜底定位仓库自带的 ffmpeg；已有配置则原样返回。 */
-    private String ensureFfmpegPath() {
-        String existing = System.getProperty("drama.model.ffmpeg-path");
-        if (existing != null && !existing.isBlank()) {
-            return existing;
-        }
-        if (System.getenv("FFMPEG_PATH") != null) {
-            return System.getenv("FFMPEG_PATH");
-        }
-        for (Path candidate : new Path[]{
-                Paths.get("..", ".tools", "ffmpeg", "ffmpeg.exe"),
-                Paths.get(".tools", "ffmpeg", "ffmpeg.exe")}) {
-            Path abs = candidate.toAbsolutePath().normalize();
-            if (Files.isRegularFile(abs)) {
-                System.setProperty("drama.model.ffmpeg-path", abs.toString());
-                return abs.toString();
-            }
-        }
-        return null;
     }
 }

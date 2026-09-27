@@ -98,7 +98,7 @@ public class DistributionController {
     @GetMapping("/dramas/{id}/distributions")
     public List<Map<String, Object>> byProject(@PathVariable String id) {
         CurrentUser.require();
-        dramaService.require(id);
+        dramaService.requireOwned(id);
         List<Map<String, Object>> out = new ArrayList<>();
         for (DistributionRecord r : distributionService.recordsOf(id)) {
             out.add(view(r));
@@ -121,7 +121,7 @@ public class DistributionController {
         if (projectId == null || projectId.isBlank()) {
             throw new IllegalArgumentException("projectId 不能为空");
         }
-        dramaService.require(projectId);
+        dramaService.requireOwned(projectId);
 
         String platformId = str(body, "platformId");
         if (platformId == null || platformId.isBlank()) {

@@ -291,36 +291,51 @@ curl -s --noproxy '*' "$BASE/api/market/radar" -H "$AUTH" > "$D/radar.json"
 HAS=$(J "str(d.get('hasData'))" < "$D/radar.json")
 [ "$HAS" = "True" ] && ok "radar hasData=true" || bad "radar hasData=$HAS（采到了数据却报无数据）"
 
-NDAYS=$(python - "$D/rankings.json" 2>/dev/null <<'PY'
+# ★ 天数口径必须取自 **radar 自己披露的基准**，不能拿 /api/market/rankings 的日期数凑。
+#   曾经的写法是"rankings 里 distinct collectedDate 的个数 = 快照天数"，但 rankings 默认
+#   只返回**最新一天**，与 radar 实际用来做对比的基准毫无关系 —— 于是 demo 库一旦攒到
+#   第二天快照，radar 正确地输出「新上榜」，门禁却判成"只有 1 天却编变化"，天天假红。
+#   误报与没牙一样有害：人会开始无视红色（README §2.16）。
+# ★ 注意 2>&1：python 出错时必须把错误变成 R 的内容，否则 R 为空会被判成 PASS。
+R=$(python - "$D/radar.json" 2>&1 <<'PY'
 import sys, json
 d = json.load(open(sys.argv[1], encoding='utf-8'))
-print(len({i.get('collectedDate') for i in (d.get('items') or [])}))
-PY
-)
-NDAYS="${NDAYS:-0}"
-
-# ★ 注意 2>&1：python 语法/路径出错时**必须把错误变成 R 的内容**，
-#   否则 R 为空会被判成 PASS —— 那就成了橡皮图章（本脚本 v1 就在这一节假通过过一次）。
-R=$(python - "$D/radar.json" "$NDAYS" 2>&1 <<'PY'
-import sys, json
-d = json.load(open(sys.argv[1], encoding='utf-8'))
-ndays = int(sys.argv[2] or 0)
 bad = []
 notes = ' '.join(d.get('notes') or [])
 if '代理值' not in notes:
     bad.append('notes 未披露「热度是排名代理值」这一口径')
-if ndays <= 1:
-    ne = d.get('newEntries')
+
+fr = d.get('freshness') or {}
+# ★ 「键不存在」与「键存在但为空串」是两件事，必须分开判：
+#   前者 = 服务端根本没披露（门禁要红），后者 = 第一份快照（正确语义）。
+#   这正是全局 non_null 那个坑的镜像（README §2.15）。
+has_field = 'baselineDate' in fr
+baseline = str(fr.get('baselineDate') or '').strip()
+gap = fr.get('baselineGapDays') or 0
+ne = d.get('newEntries') or []
+
+if not has_field:
+    bad.append('freshness 缺 baselineDate 字段 —— 「新上榜」的对比基准无从核验'
+               '（该键必须恒存在，空串表示第一份快照）')
+elif not baseline:
+    # 第一份快照：不许输出"变化"，且必须说明为什么
     if ne:
         bad.append('只有 1 天快照却输出了 %d 条「新上榜」—— 没有基准就没有变化，这是编造'
                    % len(ne))
     if '第一份' not in notes:
         bad.append('只有 1 天快照却没有说明「这是第一份快照」')
+else:
+    # 有基准：允许输出变化，但"跟哪天比"必须可核验
+    if fr.get('comparable') is not True:
+        bad.append('baselineDate=%s 却 comparable 非 true —— 口径自相矛盾' % baseline)
+    if gap > 1 and '相隔' not in notes:
+        bad.append('基准与最新快照相隔 %d 天（有采集缺口）却输出了变化，'
+                   'notes 未说明这不是单日变化' % gap)
 print('; '.join(bad))
 PY
 )
 if [ -z "$R" ]; then
-  ok "口径已披露；只有 1 天快照时"新上榜"为空并给出说明（$NDAYS 天）"
+  ok "口径已披露；变化与基准自洽（有基准必披露 baselineDate 与缺口天数）"
 else
   bad "$R"
 fi

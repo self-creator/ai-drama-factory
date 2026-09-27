@@ -153,9 +153,17 @@ bash   docs/verify-market-radar.sh         # 市场雷达 30 项：采集/落库
 bash   docs/verify-demo-data.sh            # ★ 每个页面的核心接口都必须有数据；模拟数据必须可辨认
 bash   docs/verify-model-selector.sh       # 选型器：目录不虚标 + 时延不饱和 + 闸门/apply 如实上报
 bash   docs/verify-h3-local.sh             # ★ 本机 MiniMax H3「预演档」：只可手动指定 + 基线不被劫持（18 项）
-bash   docs/verify-regression-sweep.sh     # 零成本：provider=mock 串跑 11 项门禁
+bash   docs/verify-api-coverage.sh         # 全量 GET 端点逐条判定（EXPECT_PROFILE=demo 105 项 / default 98 项+7 SKIP）
+bash   docs/verify-security.sh             # ★ 安全：认证/垂直越权/水平越权/模拟支付闸门/金额服务端推导（分档跑）
+bash   docs/verify-regression-sweep.sh     # 零成本：provider=mock 串跑 11 项门禁（含 ffmpeg 唯一解析）
 bash   docs/verify-all.sh          # 一把梭
 ```
+
+> ⚠ **档位是门禁的前置条件，不是背景信息**（详见后端 README §2.17）。
+> `verify-api-coverage.sh` 与 `verify-security.sh` 都吃 `EXPECT_PROFILE=demo|default`：
+> demo 档（8080）有演示播种数据，默认档（8081）没有 —— 同一个脚本、两套期望，
+> **两个档都要跑**，且脚本会在结尾回显"这份绿是哪个档的绿"。
+> 别把"只在一个档上绿"当成"功能好了"。
 
 > `verify-h3-local.sh` 会**自己拉起一个 8081 专用实例**（主实例保持 demo 档），跑完自己收掉；
 > 它**不触发任何生成任务**（自检只读队列）。用法与反打：
