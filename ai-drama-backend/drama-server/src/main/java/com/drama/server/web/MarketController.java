@@ -266,13 +266,13 @@ public class MarketController {
     /** 自有发行观察列表（默认全部，可按项目过滤）。 */
     @GetMapping("/own")
     public List<Map<String, Object>> ownList(@RequestParam(required = false) String projectId) {
-        String userId = CurrentUser.requireId();
+        CurrentUser.require();
         List<MarketOwnObservation> list = (projectId == null || projectId.isBlank())
                 ? ownRepo.findByObserveDateGreaterThanEqualOrderByObserveDateAsc(LocalDate.now().minusDays(180))
                 : ownRepo.findByProjectIdOrderByObserveDateAsc(projectId);
         List<Map<String, Object>> out = new ArrayList<>();
         for (MarketOwnObservation o : list) {
-            out.add(ownView(o, userId));
+            out.add(ownView(o));
         }
         return out;
     }
@@ -310,7 +310,7 @@ public class MarketController {
         ownRepo.save(o);
 
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("observation", ownView(o, CurrentUser.requireId()));
+        out.put("observation", ownView(o));
         if (o.getCostCents() == null) {
             out.put("note", "未填成本（costCents），ROI 将显示为 null 而不是 0——0 会被误读成刚好回本");
         }
@@ -432,7 +432,17 @@ public class MarketController {
         return List.of();
     }
 
-    private Map<String, Object> ownView(MarketOwnObservation o, String viewerId) {
+    /**
+     * 自有观察的对外形状。
+     *
+     * <p>★ 修复记录：原来签名是 {@code ownView(MarketOwnObservation o, String viewerId)}，
+     * 而 {@code viewerId} **在整个方法体里一次都没被读过** —— 典型死参数：
+     * 编译过、静态门禁绿、调用方却以为"这里按观察者做了什么区分"。
+     * 实际语义是：{@code MarketOwnObservation} 是**平台级**数据（实体没有 ownerId，
+     * 归属挂在 {@code projectId} 上，靠 {@code source=MANUAL/DEMO_SEED} 区分来源），
+     * 所以没有"谁的观察"这回事，参数直接删掉。
+     */
+    private Map<String, Object> ownView(MarketOwnObservation o) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", o.getId());
         m.put("projectId", o.getProjectId());

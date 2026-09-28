@@ -325,7 +325,7 @@ ai-drama-backend\start-silflow.ps1 -Key sk-xxx     # 起后端(8080, provider=si
 ```bash
 bash docs/verify-compose-fix.sh      # 零成本：retry fromStage=COMPOSE，ffmpeg 探时长/音轨
 bash docs/verify-real-assets.sh      # ~2 积分：retry fromStage=TTS，验真实字幕时间轴/BGM/配音时长
-bash docs/verify-regression-sweep.sh # 零成本：以 provider=mock 串跑 7 个回归套件
+bash docs/verify-regression-sweep.sh # 零成本：以 provider=mock 串跑 10 个回归套件
 ```
 
 ### 硅基流动到底能补哪些工序（实测结论）
@@ -1025,6 +1025,103 @@ spring:
 默认档把"空数据"降级成 **SKIP 并打印差异清单**（而不是假红），但**端点覆盖数下限断言（≥40）照样生效**，
 且末尾明确回显 `档位前提=demo|default`，杜绝"拿一个档的绿当两个档的绿"。
 
+### 2.18 ★ 修完一个域就以为修完了：**同一个缺陷在没检查的域里原样复发**
+
+**形态**：上一轮修掉剧目域的水平越权、并把 `verify-security.sh` §3 写成"水平越权"一节之后，
+"越权已修"就成了共识 —— 而同一份代码里**还有三个域敞着**，并且**没有任何一条门禁会变红**：
+
+| 域 | 曾经的形态 | 为什么门禁抓不到 |
+|---|---|---|
+| 分发 `DistributionController` | 类内私有 `require(id)` 只 `findById` 不查归属；`list()` 不传 `projectId` 直接 `findAll()`（**全平台可见**）；`publish/cancel` 同理 | §3 只构造了**剧目域**的用例 |
+| 团队 `TeamController.members` | 只做 `CurrentUser.require()`，而返回体里含 `inviteCode`（加入凭证）与每个成员的 `credits` | 压根没有这一节 |
+| 统计 `AnalyticsController.global` | 注释写着"管理员看板"，实现只有 `CurrentUser.require()` | §2 的端点清单里没登记它 |
+
+**教训**：**门禁的覆盖面 = 你想到的域，不是系统里的域。**
+修完一处之后要问的不是"这条断言绿了吗"，而是"**和它同类的东西还有几个入口**"。
+本工程至此已第三次踩"只看了一个入口"（§2.12 的零调用点死方法、上一轮的 list 过滤/detail 不过滤、本轮的分发域）。
+
+**修法**：归属收敛到一个口径 —— 剧目侧 `DramaService.requireOwned()`；
+"归属挂在剧目上、自身没有 `ownerId`"的资源（如 `DistributionRecord` 只有 `projectId`/`createdBy`）用
+新增的 `DramaService.visibleProjectIds()`（**ADMIN 返回 `null`，语义是"不过滤"**，别当空集合用）。
+`DistributionController.requireOwnedRecord()` 与建单时的 `requireOwned(projectId)` **同源**；
+`list()`/`stats()` 同一口径并回显 `scope=ALL|MINE`；团队成员接口要求调用者属于该团队或为 ADMIN。
+
+> 顺带记一条**门禁自身的误报**：§3c 首版把 `len(recs_all) > 0` 塞进了断言，
+> 于是默认档（排期单表本来就空）被误报成"越权"。
+> **"没有数据"不是"没有泄漏"，两者必须分开断言** —— 误报与没牙一样有害，它让人开始忽略红色。
+
+### 2.19 ★ 配置"静默失效"的第二副面孔：**代码里读了、配置里查不到**
+
+**形态**：`@Value("${k:默认值}")` 的 `k` 没写进 `application*.yml`。
+因为有默认值，Spring **静默吃默认值**：不报错、启动日志不提、接口一切正常。
+表现只有一种 —— "**我配了怎么不生效**"，而更常见的是**用户压根不知道有这个开关**。
+
+本轮实测 5 个：`drama.analytics.sync.max-projects`、`drama.demo.backfill`、
+`drama.market.collect.limit`、`drama.market.collect.allow-seed-fallback`、
+`drama.model.auto-max-latency-sec`（最后这个**连 README 都写了"可用它配时延闸门"，配置里却没有**）。
+
+**修法**：全部写进 `application*.yml` 并注明默认值与取值语义；
+`drama.demo.backfill` 写进 `application-demo.yml`（只有 demo 档有那个 Bean）。
+
+**门禁**：新增 `docs/verify-config-keys.sh`（**纯静态，不需要后端**，已并入回归总门 §7），两条判据：
+- **A**：每个 `@Value` 键必须能在一份 `application*.yml` 里查到，否则红；
+- **B**：每个 `System.getProperty/getenv` 读的键，必须要么被本仓库 `setProperty` 过、要么在豁免清单里写明理由。
+
+> ⚠ **B 必须先把 `static final String X = "…"` 解析出来**再比对：`FfmpegPathBootstrap.PROP` 是**用常量写入**的，
+> 不解析常量就会把已经统一的 ffmpeg 误报成"从未写入"（本脚本第一版就栽在这）。
+> ★ 脚本自带 `--self-test`：喂进合成源码（1 个坏 `@Value` 键 + 1 个孤儿 property +
+> 1 对**用常量写入**的正常 property + 1 个已声明的正常键），要求**坏的两条被抓到、好的两条不误报**（4/4）。
+> 这比"反转布尔"强 —— 后者只能证明断言在被求值，证明不了它能识别该失败模式。
+
+**附带清掉两处同类问题**：一处**注释与实现不符**（`AnalyticsController.global` 自称管理员看板却无角色门），
+一处**死参数**（`MarketController.ownView(o, viewerId)` 的 `viewerId` 从未被方法体读取）。
+
+### 2.20 ★「传了没用」的第三副面孔：跨仓库的**通道错配**
+（前端把值发在 query，后端却从 body 读）
+
+**形态**：同一份"高发病清单"已经在 §2.15 里写过 `genre`（后端**根本没声明**这个参数），
+于是复核时的习惯动作是"**去后端看有没有声明**"。但真正的漏洞在**通道**上，不在声明上：
+
+| 调用 | 前端发的 | 后端读的 | 真实后果 |
+|---|---|---|---|
+| `POST /accounts/{id}/authorize` | `params: { authorized }`（query） | `@RequestBody` 里的 `authorized` | body 为 null ⇒ `authorized` **恒为 true**。界面弹「已取消授权」，服务端刚把 `authorized` 设成 `true` |
+| `POST /accounts/{id}/toggle` | `params: { enabled }`（query） | **没有这个参数**，`setEnabled(!a.isEnabled())` 盲翻转 | 前端按目标值渲染开关并提示「已启用」，服务端只做翻转 ⇒ 两端不同步时提示与落库相反 |
+
+`toggle` 更阴：它**看起来是通的** —— 只要本地状态与服务端同步，`!enabled` 恰好等于用户想要的值。
+一旦不同步（刷新慢半拍、连点两次，或上一条 `authorize` 的 bug 引起的重载），就静默地反着走。
+
+**为什么人肉复核会漏**：§2.15 的教训被简化成了"后端声明了没"，
+而**"前端到底把值发在哪个通道"没人去对**。跨仓库的契约，只盯一侧永远对不出来。
+
+**判据（两个通道都要算）**：query 通道 Spring 丢多余参数是静默的；
+`@RequestBody Map<String,Object>` 则是**什么键都收**，代码不读就丢 —— 也一样安静。
+
+**修法**：`authorize` / `toggle` 统一走 **body**（与 `bind` / `update` 同一约定，
+前端 `http.post(url, { authorized })`）。`toggle` 保留"body 不带 `enabled` 时退回翻转"的兼容分支，
+并把语义写成"**设为某值**"而不是"翻转"（原来的注释与前端意图不符，属 §2.19 那类"注释与实现不一致"）。
+
+**门禁**：`docs/verify-api-params.sh`（**纯静态、跨仓库、不需要后端**，已并入回归总门 §8）。
+路径归一化（`{id}` ↔ `${id}` ↔ 去掉 `/api` 前缀）后，断言前端发的每个键后端都**声明过**（query）
+或**读到过**（body，即 `body.get("k")` / `str(body,"k")` 这类真实读取）。
+
+> ⚠ 三条都是**检测器自己**的坑，写在这里免得下一个人重踩：
+> 1. **必须按 HTTP 动词区分参数位**：axios 的 `get/delete(url, config)` 第二个对象是 config，
+>    `post/put(url, data, config)` 第一个才是 data。第一版没分，于是把
+>    `http.get('/auth/me', { silent: true })` 里的 `silent`（**本项目自定义的 axios 开关**，
+>    由 `utils/http.js` 消费）误报成"body 传了但后端没读"。
+>    —— **这是误报**，按"误报与没牙一样有害"处理：**修检测器，不是改业务代码**。
+>    自定义 config 键现在从 `utils/http.js` 里现刮（`config.silent` ⇒ `silent`），以后加开关会自动跟上。
+> 2. **不带括号的注解会整条漏掉**：本项目 `AccountController` / `DramaController` 用的就是 `@PostMapping`（无 `()`）。
+>    第一版只匹配 `@PostMapping(`，那些端点压根不进门禁 —— **门禁"没牙"比门禁没有更坏**，因为它给出的是假绿。
+> 3. **`sig` 截断会把最后一个参数吞掉**：原来用 `block[:block.find(") {")]`，
+>    最后一个参数后面没有 `,`/`)`，于是"已声明的参数"被误报成"没声明"。要**把 `)` 一起纳入**。
+
+> ★ 该脚本自带 `--self-test`（8 项）：query 抓到 / body 抓到 / 不误报已声明与已读 /
+> 路径归一化 / `...展开` 降级 SKIP / DTO body 降级 SKIP / GET 的自定义 config 不误报 /
+> 不带括号的 `@PostMapping` 也被收录（用"**零未匹配**"锁住覆盖缺口）。
+> 并且用**真代码的坏输入**反打过一次：把 `distribution.js` 改回旧写法，门禁**确实红 2 项** ——
+> 这比"改个布尔看它变不变色"可信得多（后者只证明断言在被求值）。
+
 ## 三、体验层：用户看得见的问题
 
 ### 3.1 导出成片 404
@@ -1098,7 +1195,7 @@ spring:
 ## 五、回归门禁
 
 ```bash
-bash docs/verify-regression-sweep.sh   # 零成本：provider=mock 串跑 8 项回归（★档位无关，两档同一份脚本）
+bash docs/verify-regression-sweep.sh   # 零成本：provider=mock 串跑 10 项回归（★档位无关，两档同一份脚本）
 ```
 
 `verify-regression-sweep.sh` 覆盖（全部走 mock，不花积分）：
@@ -1113,6 +1210,8 @@ bash docs/verify-regression-sweep.sh   # 零成本：provider=mock 串跑 8 项�
 | 成片复验门 | §1.1 拒绝"没有声音的成片" | 二者都是正确结果：**COMPLETED**（字幕/BGM 已由 `local-media` 产出真音轨）或 **FAILED 且原因写明"不含音轨"**。绝不允许"无音轨却 COMPLETED" |
 | 计费对账恒等式 | `余额 == Σ(IN) − Σ(OUT)` | `balanced=true` |
 | ffmpeg 唯一解析（§2.17） | 宿主与四个插件**共用同一个 ffmpeg** | `runtime.ffmpeg.available=true`、`path` 落在仓库自带目录、`source` 不是裸 PATH 兜底；**两个档位结论必须一致** |
+| 配置可发现性（§2.19） | 委托 `verify-config-keys.sh`（**静态，不需要后端**） | 无隐藏配置开关：代码里读的键都能在 `application*.yml` 里查到 |
+| 参数契约（§2.20） | 委托 `verify-api-params.sh`（**静态，不需要后端**，**跨仓库**） | 前端发的每个键后端都声明过（query）或读到过（body）；两个通道都判 |
 
 另有两个按需验收脚本：
 
@@ -1178,7 +1277,7 @@ bash docs/verify-demo-data.sh --falsify   # 反打：反转全部正例，必须
 
 ```bash
 EXPECT_PROFILE=demo    BASE=http://127.0.0.1:8080 bash docs/verify-api-coverage.sh  # 105 项 / 0 SKIP（数据面完整判据）
-EXPECT_PROFILE=default BASE=http://127.0.0.1:8081 bash docs/verify-api-coverage.sh  # 98 项 / 7 SKIP（空数据降级为 SKIP 并打印差异清单）
+EXPECT_PROFILE=default BASE=http://127.0.0.1:8081 bash docs/verify-api-coverage.sh  # 99 项 / 6 SKIP（空数据降级为 SKIP 并打印差异清单）
 bash docs/verify-api-coverage.sh --falsify   # 反打：断言全反转，必须变红
 ```
 
@@ -1214,8 +1313,8 @@ bash docs/verify-api-coverage.sh --falsify   # 反打：断言全反转，必须
 安全域（**零成本**，`provider` 全程只读或只写 1 积分；与 §2.17 配套）：
 
 ```bash
-EXPECT_PROFILE=demo    BASE=http://127.0.0.1:8080 bash docs/verify-security.sh  # 38 项 / 0 SKIP
-EXPECT_PROFILE=default BASE=http://127.0.0.1:8081 bash docs/verify-security.sh  # 35 项 / 3 SKIP（写操作断言按档位切换）
+EXPECT_PROFILE=demo    BASE=http://127.0.0.1:8080 bash docs/verify-security.sh  # 51 项 / 0 SKIP
+EXPECT_PROFILE=default BASE=http://127.0.0.1:8081 bash docs/verify-security.sh  # 40 项 / 5 SKIP（写操作与"有数据的域"按档位切换）
 ```
 
 > **为什么安全必须单独一个脚本**：安全缺陷的特征是「**接口全绿**」。
@@ -1229,8 +1328,10 @@ EXPECT_PROFILE=default BASE=http://127.0.0.1:8081 bash docs/verify-security.sh  
 |---|---|
 | §1 | 认证：无 token / 坏 token → **401**（不许 200，也不许 500） |
 | §2 | **垂直越权**：非 ADMIN 调 ADMIN 专属口 → **403**（端点从 `AdminController` 源码提取，不靠手抄漏项） |
-| §3 | **水平越权**：用 ADMIN 的项目 id + 低权账号，读详情 / logs / 分发 / 分析 / export 全须 **403**；ADMIN 自己仍 **200** |
+| §3 | **水平越权（剧目域）**：用 ADMIN 的项目 id + 低权账号，读详情 / logs / 分析 / export 全须 **403**；ADMIN 自己仍 **200** |
 | §3b | 账本隔离：低权账号看不到 ADMIN 的流水/订单/订阅 |
+| §3c | **水平越权（分发域，§2.18）**：排期单的列表 / 详情 / `publish` / `cancel` 全走剧目 owner 口径；`stats` 须回显 `scope=ALL\|MINE` 且非管理员计数不超全站（**列表过滤了、计数没过滤 = 没过滤**） |
+| §3d | **团队域（§2.18）**：成员名单 + `inviteCode`（加入凭证）只给本团成员或 ADMIN，并额外断言 403 的正文**不含**邀请码（门禁日志也是日志，不把密钥写进去） |
 | §4 | 金额参数：负数 / 0 / 超上限 → **400**，且**余额一分不动** |
 | §5 | ★ **模拟支付闸门**（档位相关）：demo 档充值到账、订单 PAID、账本仍平；default 档充值必须被**拒绝**且余额不动 |
 | §6 | 记账金额由**服务端推导**（客户端传 `amountCents` 不生效） |
@@ -1252,6 +1353,38 @@ EXPECT_PROFILE=default BASE=http://127.0.0.1:8081 bash docs/verify-security.sh  
 >
 > ★ 可证伪性用的是**实测修复前后对比**：同一个请求，修复前 200 / 充值成功，修复后 403 / 409。
 > 这比 `--falsify` 或"注入一段坏代码"更强 —— 它证明的是**真实的攻击面被堵上了**，而不只是"断言在被求值"。
+>
+> ★ **第二轮补上 §3c / §3d 的原因（§2.18）**：上面那句"这是本项目第二次踩到'只看了一个入口'"之后，
+> 同一份代码里**分发域和团队域还敞着**，而门禁**一条都不会红** —— 因为 §3 只构造了剧目域的用例。
+> 修法是归属口径统一（剧目 `requireOwned` / 无 `ownerId` 的资源走 `visibleProjectIds()`），
+> 教训是：**门禁的覆盖面 = 你想到的域，不是系统里的域**。
+
+配置可发现性域（**零成本、纯静态、不需要后端**；与 §2.19 配套）：
+
+```bash
+bash docs/verify-config-keys.sh              # 两条判据：@Value 键必须在配置里能查到 / property 读取侧对得上写入侧
+bash docs/verify-config-keys.sh --self-test  # ★ 反打：喂合成源码，要求"坏的抓到、好的不误报"（4/4）
+```
+
+> ★ 为什么 `--self-test` 而不是 `--falsify`：反转布尔只能证明**断言在被求值**，
+> 证明不了**它能识别该失败模式**。这里喂进的是**已知坏输入**（1 个未声明的 `@Value` 键 +
+> 1 个从未被 `setProperty` 的 property）与**已知好输入**（1 对**用常量写入**的 property +
+> 1 个已声明键），四条全对才算数。
+> ⚠ 判据 B 必须先把 `static final String X = "…"` 解析出来再比对 ——
+> `FfmpegPathBootstrap.PROP` 是**用常量写入**的，不解析常量就会把已统一的 ffmpeg 误报成"从未写入"（第一版就栽在这）。
+
+参数契约域（**零成本、纯静态、不需要后端、跨仓库**；与 §2.20 配套）：
+
+```bash
+bash docs/verify-api-params.sh              # query + body 两个通道：前端发的键后端必须声明过/读到过
+bash docs/verify-api-params.sh --self-test  # ★ 反打：8 项（含"不带括号的 @PostMapping 不许被漏掉"）
+```
+
+> ★ 它抓到的**不是"后端没声明"**（那是 §2.15 的老故事），而是**通道错配**：
+> `authorize` / `toggle` 把值发在 query、后端从 body 读 ⇒ 前者恒为 `true`、
+> 后者退化成盲翻转，**界面提示与落库结果相反而两边都不报错**。
+> 这套门禁是**唯一**能发现它的东西 —— API 全量扫荡只验状态码，
+> 前端逐页巡检只验渲染，**没有一条既有断言在看"发出去的值到底有没有被收下"**。
 
 本机 H3 预演档域（**零成本、绝不触发任何生成**；与 §2.14 配套）：
 

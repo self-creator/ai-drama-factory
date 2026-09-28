@@ -123,16 +123,30 @@ public class AccountController {
         return out;
     }
 
-    /** 启停。 */
+    /**
+     * 启停。
+     *
+     * <p>**语义是"设为某值"，不是"翻转"**：前端 `accountApi.toggle(id, enabled)` 传的是
+     * 目标值、并会据此提示"已启用/已停用"，界面上那个开关也按目标值渲染。
+     * 早先这里是个无参盲翻转（`setEnabled(!a.isEnabled())`），前端传的 `enabled` 被
+     * Spring 静默丢弃 ⇒ 只要本地状态与服务端不同步（刷新慢半拍、连点两次、
+     * 或上面 authorize 那条 bug 引起的重载），界面提示的与库里落下的就会相反。
+     * 现在显式取值；body 不带 `enabled` 时才退回"翻转"以兼容老调用方。
+     */
     @PostMapping("/{id}/toggle")
-    public Map<String, Object> toggle(@PathVariable String id) {
+    public Map<String, Object> toggle(@PathVariable String id,
+                                      @RequestBody(required = false) Map<String, Object> body) {
         AuthFilter.requireRole(AppUser.Role.ADMIN, AppUser.Role.EDITOR);
         DistributionAccount a = requireOwned(id);
-        a.setEnabled(!a.isEnabled());
+        boolean enabled = (body == null || !body.containsKey("enabled"))
+                ? !a.isEnabled()
+                : Boolean.parseBoolean(String.valueOf(body.get("enabled")));
+        a.setEnabled(enabled);
         accountRepo.save(a);
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("account", view(a));
+        out.put("message", enabled ? "已启用" : "已停用");
         return out;
     }
 

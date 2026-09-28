@@ -46,6 +46,11 @@ drama:
     # 只有白名单内的平台才参与智能选型——没配 key 的平台一调用就 401，
     # 让算法把它选出来比"没得选"更糟
     available-providers: mock
+    # 时延闸门（秒/次）：参与自动选型的候选若时延超过它就被挡下，并记入 excludedByLatency。
+    # 0 = 不设闸门。★ **刻意默认不开**：现有一号最慢的正式成员是硅基流动图生视频
+    # （1800 秒 = 30 分钟），一刀切的默认闸门会把正常成员也挡掉——那不是修缺陷，是制造新缺陷。
+    # 需要"只在 N 秒内选"时，用接口上的 maxLatencySec 参数（可先 plan 看结果）。
+    auto-max-latency-sec: 0
     silflow:
       base-url: https://api.siliconflow.cn/v1
       api-key: ""
@@ -75,6 +80,19 @@ drama:
     simulated-payment: false
     # 单笔充值上限：防"一次充到溢出/充成天文数字"
     max-topup-credits: 1000000
+  analytics:
+    sync:
+      # 全量同步时最多处理多少个项目（按创建时间倒序取最近的）。
+      # 真实环境别一次扫全库：同步是逐项目调用插件的，项目越多耗时越长。
+      max-projects: 200
+  market:
+    collect:
+      # 默认抓取条数上限；0 或负 = 交给数据源自己决定。
+      limit: 100
+      # 真实源全部失败时，是否允许退回**演示种子**（seed-demo，其数据是编造的）。
+      # 默认 false —— 显式失败优于静默降级：宁可明确报"今天没采到"，
+      # 也不把"豪门弃女的逆袭"当成今天的真实榜单。
+      allow-seed-fallback: false
 
 logging:
   level:

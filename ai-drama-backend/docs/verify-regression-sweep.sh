@@ -12,6 +12,13 @@
 #   7. 计费对账恒等式：余额 = Σ(IN) − Σ(OUT)
 #   8. 运行时环境可核验：/api/admin/health 必须透出 ffmpeg 解析结果且可用
 #      （防"合成/字幕/BGM/质检各用一个不同版本的 ffmpeg"这种跨档差异）
+#   9. 配置可发现性（**静态**，委托 docs/verify-config-keys.sh）：
+#      @Value 键必须在 application*.yml 里能查到，否则 Spring 静默吃默认值 ——
+#      用户既发现不了这个开关，也无从调整。详见该脚本头部。
+#  10. 参数契约（**静态**，委托 docs/verify-api-params.sh）：
+#      前端发的键，后端必须"声明过"（query）或"读过"（body）。两个通道都会**静默失效**
+#      —— 不报错、只是没效果。本轮 /accounts/{id}/authorize 与 /toggle 就是它抓出来的
+#      （界面提示"已取消授权"，服务端其实刚设成 true）。详见该脚本头部。
 #
 # ★ 本脚本**档位无关**：demo 档与默认档都必须全绿。第 4 项就是为此写宽的 ——
 #   默认档（mock 不混流）应 COMPOSE 失败于"不含音轨"，demo 档（DemoProfileConfig 开
@@ -165,6 +172,24 @@ if [ "${BALANCED:-}" = "true" ]; then
 else
   ng "对账不平（balanced=${BALANCED:-空}）：余额=${BAL:-空}，若接口带 warning 字段说明有绕过账本改余额"
 fi
+
+hdr "7) 配置可发现性（静态：@Value 键必须在 application*.yml 里能查到）"
+# ★ 为什么这事值得一条断言：@Value 带默认值 + 键没写进 yml ⇒ Spring **静默吃默认值**，
+#   不报错、启动日志不提、接口一切正常，只有"我配了怎么不生效"这一种表现。
+#   本轮实测有 5 个这样的隐藏开关（含 README 明确宣传过的 model.auto-max-latency-sec）。
+CK_OUT=$(bash "$(dirname "$0")/verify-config-keys.sh" 2>&1); CK_RC=$?
+printf '%s\n' "$CK_OUT" | sed -n '3,12p' | sed 's/^/     /'
+[ "$CK_RC" -eq 0 ] && ok "无隐藏配置开关（代码里读的键都能在配置里查到）" \
+  || ng "存在只存在于代码、配置里查不到的键 —— 用户无法发现更无法调整"
+
+hdr "8) 参数契约（静态：前端发的键，后端必须声明过/读到过）"
+# ★ 跨仓库核对，故放在这里（回归串跑本来就在后端工程里跑，顺手把前端一起对掉）。
+#   两个通道都判：query 看 @RequestParam，body 看后端有没有真的从那个 Map 里读过键。
+#   只判一个通道会漏 —— 「列表过滤了、详情没过滤」就是这么漏的。
+AP_OUT=$(bash "$(dirname "$0")/verify-api-params.sh" 2>&1); AP_RC=$?
+printf '%s\n' "$AP_OUT" | sed -n '3,4p' | sed 's/^/     /'
+[ "$AP_RC" -eq 0 ] && ok "无静默丢弃（前端发的每个键后端都声明过/读到过）" \
+  || ng "存在传了但后端没声明/没读的键 —— Spring 静默丢弃，界面提示与落库结果会不一致"
 
 hdr "汇总"
 grn "通过 $PASS_CNT 项"

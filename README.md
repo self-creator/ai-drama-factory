@@ -153,9 +153,13 @@ bash   docs/verify-market-radar.sh         # 市场雷达 30 项：采集/落库
 bash   docs/verify-demo-data.sh            # ★ 每个页面的核心接口都必须有数据；模拟数据必须可辨认
 bash   docs/verify-model-selector.sh       # 选型器：目录不虚标 + 时延不饱和 + 闸门/apply 如实上报
 bash   docs/verify-h3-local.sh             # ★ 本机 MiniMax H3「预演档」：只可手动指定 + 基线不被劫持（18 项）
-bash   docs/verify-api-coverage.sh         # 全量 GET 端点逐条判定（EXPECT_PROFILE=demo 105 项 / default 98 项+7 SKIP）
-bash   docs/verify-security.sh             # ★ 安全：认证/垂直越权/水平越权/模拟支付闸门/金额服务端推导（分档跑）
-bash   docs/verify-regression-sweep.sh     # 零成本：provider=mock 串跑 11 项门禁（含 ffmpeg 唯一解析）
+bash   docs/verify-api-coverage.sh         # 全量 GET 端点逐条判定（EXPECT_PROFILE=demo 105 项 / default 99 项+6 SKIP）
+bash   docs/verify-security.sh             # ★ 安全：认证/垂直越权/水平越权（剧目+分发+团队三域）/模拟支付闸门/金额服务端推导（分档跑）
+bash   docs/verify-config-keys.sh          # ★ 配置可发现性（纯静态）：@Value 键必须在 application*.yml 里能查到
+bash   docs/verify-config-keys.sh --self-test  # 反打：喂已知坏输入，要求"坏的抓到、好的不误报"
+bash   docs/verify-api-params.sh           # ★ 参数契约（纯静态，跨仓库）：前端发的 query/body 键，后端必须声明过/读到过
+bash   docs/verify-api-params.sh --self-test   # 反打：8 项，含"不带括号的 @PostMapping 不许被漏掉"
+bash   docs/verify-regression-sweep.sh     # 零成本：provider=mock 串跑 10 项回归（含 ffmpeg 唯一解析 + 配置可发现性 + 参数契约）
 bash   docs/verify-all.sh          # 一把梭
 ```
 

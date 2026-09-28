@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 多平台分发（MD 域）：平台清单 / 排期 / 立即发布 / 撤回 / 记录查询。
@@ -67,13 +68,28 @@ public class DistributionController {
         return out;
     }
 
-    /** 全部排期单（可按项目或状态过滤）。 */
+    /**
+     * 全部排期单（可按项目或状态过滤）。
+     *
+     * <p><b>★ 修复记录（水平越权）</b>：原来这里**根本没做归属过滤**——
+     * 不传 {@code projectId} 时直接 {@code findAll()}，返回的是**全平台所有人**的排期单；
+     * 传了 {@code projectId} 也只是按它查，不校验该剧目属不属于调用者。
+     * 而同一个类里的 {@code byProject} 却已经调了 {@code requireOwned(id)} ——
+     * **同一个资源两个入口、只收口了一个**，等于没收口。
+     *
+     * <p>归属口径统一到**剧目 owner**（{@code DistributionRecord} 自身没有 ownerId）：
+     * 列表按 {@link DramaService#visibleProjectIds()} 过滤，指定 {@code projectId} 时
+     * 用 {@code requireOwned(projectId)} **显式 403**——而不是"静默返回空数组"，
+     * 因为空数组会让调用方以为"这个项目没有排期"，而真实原因是"你没权限看"。
+     */
     @GetMapping("/distributions")
     public List<Map<String, Object>> list(@RequestParam(required = false) String projectId,
                                           @RequestParam(required = false) String status) {
         CurrentUser.require();
+        Set<String> visible = dramaService.visibleProjectIds();   // null = ADMIN 不过滤
         List<DistributionRecord> records;
         if (projectId != null && !projectId.isBlank()) {
+            dramaService.requireOwned(projectId);
             records = recordRepo.findByProjectIdOrderByCreatedAtDesc(projectId);
         } else if (status != null && !status.isBlank()) {
             records = recordRepo.findByStatusOrderByScheduledAtAsc(status.toUpperCase());
@@ -82,6 +98,9 @@ public class DistributionController {
         }
         List<Map<String, Object>> out = new ArrayList<>();
         for (DistributionRecord r : records) {
+            if (visible != null && !visible.contains(r.getProjectId())) {
+                continue;
+            }
             out.add(view(r));
         }
         return out;
@@ -91,7 +110,7 @@ public class DistributionController {
     @GetMapping("/distributions/{id}")
     public Map<String, Object> detail(@PathVariable String id) {
         CurrentUser.require();
-        return view(require(id));
+        return view(requireOwnedRecord(id));
     }
 
     /** 项目下的分发记录。 */
@@ -182,7 +201,7 @@ public class DistributionController {
     @PostMapping("/distributions/{id}/publish")
     public Map<String, Object> publish(@PathVariable String id) {
         AuthFilter.requireRole(AppUser.Role.ADMIN, AppUser.Role.EDITOR);
-        DistributionRecord rec = require(id);
+        DistributionRecord rec = requireOwnedRecord(id);
         if (rec.isTerminal()) {
             throw new IllegalStateException("该排期单已处于终态 " + rec.getStatus()
                     + "；如需重发请新建排期单");
@@ -197,7 +216,7 @@ public class DistributionController {
     @PostMapping("/distributions/{id}/cancel")
     public Map<String, Object> cancel(@PathVariable String id) {
         AuthFilter.requireRole(AppUser.Role.ADMIN, AppUser.Role.EDITOR);
-        DistributionRecord rec = require(id);
+        DistributionRecord rec = requireOwnedRecord(id);
         if (rec.isTerminal()) {
             throw new IllegalStateException("已是终态 " + rec.getStatus() + "，无法取消");
         }
@@ -214,28 +233,61 @@ public class DistributionController {
     @DeleteMapping("/distributions/{id}")
     public Map<String, Object> delete(@PathVariable String id) {
         AuthFilter.requireRole(AppUser.Role.ADMIN);
-        DistributionRecord rec = require(id);
+        DistributionRecord rec = requireOwnedRecord(id);
         recordRepo.delete(rec);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("deleted", id);
         return out;
     }
 
-    /** 分发总览：按状态计数。 */
+    /**
+     * 分发总览：按状态计数。
+     *
+     * <p>**与 {@code list()} 同一口径**——非管理员只统计自己可见剧目的排期单，
+     * 并回显 {@code scope}。原来这里用的是全局 {@code countByStatus/count}，
+     * 于是出现"列表按 owner 过滤了、计数却是全站"的组合：列表条数与
+     * 计数对不上，本身就是一次静默的信息泄漏。
+     */
     @GetMapping("/distributions/stats")
     public Map<String, Object> stats() {
         CurrentUser.require();
-        Map<String, Object> counts = new LinkedHashMap<>();
+        Set<String> visible = dramaService.visibleProjectIds();   // null = ADMIN 不过滤
+        Map<String, Long> counts = new LinkedHashMap<>();
         for (DistributionRecord.Status s : DistributionRecord.Status.values()) {
-            counts.put(s.name(), recordRepo.countByStatus(s.name()));
+            counts.put(s.name(), 0L);
+        }
+        long total = 0;
+        for (DistributionRecord r : recordRepo.findAll()) {
+            if (visible != null && !visible.contains(r.getProjectId())) {
+                continue;
+            }
+            counts.merge(r.getStatus(), 1L, Long::sum);
+            total++;
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("byStatus", counts);
-        out.put("total", recordRepo.count());
+        out.put("total", total);
+        out.put("scope", visible == null ? "ALL" : "MINE");
+        out.put("note", visible == null
+                ? "全站统计（管理员）"
+                : "只统计当前用户可见剧目的排期单；全站统计需管理员权限");
         return out;
     }
 
     // ------------------------------------------------------------------ 内部
+
+    /**
+     * 取排期单并**校验归属**。
+     *
+     * <p>{@code DistributionRecord} 自己没有 ownerId，归属只能经 {@code projectId}
+     * 反查剧目——所以这里复用 {@link DramaService#requireOwned(String)} 的口径，
+     * 与建单时的校验**同源**。ADMIN 直通。
+     */
+    private DistributionRecord requireOwnedRecord(String id) {
+        DistributionRecord rec = require(id);
+        dramaService.requireOwned(rec.getProjectId());
+        return rec;
+    }
 
     private DistributionRecord require(String id) {
         return recordRepo.findById(id).orElseThrow(

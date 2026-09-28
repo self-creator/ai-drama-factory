@@ -89,12 +89,28 @@ public class TeamController {
         return out;
     }
 
-    /** 团队成员。 */
+    /**
+     * 团队成员。
+     *
+     * <p><b>★ 修复记录（密钥泄露）</b>：原来只做 {@code CurrentUser.require()}——
+     * 任何**已登录的非成员**，只要拿到团队 id，就能读到这个返回体，而里面有两样东西
+     * 本来就不该给外人看：
+     * <ul>
+     *   <li>{@code inviteCode} —— 它就是加入团队的凭证（本类注释自己写着"靠人口头/截图传递"），
+     *       泄露它等于**任何人可凭它入团**，密钥也就不再是密钥；</li>
+     *   <li>每个成员的 {@code credits} —— 成员余额是各自的账本口径，不该被非成员枚举。</li>
+     * </ul>
+     * 现在要求调用者**属于该团队**（或为管理员）。注意 {@code /teams/mine} 走的是同一个
+     * {@code detail()}，前端团队页也只用 {@code mine().id} 去取成员，所以这个收口不影响正常使用。
+     */
     @GetMapping("/{id}/members")
     public Map<String, Object> members(@PathVariable String id) {
-        CurrentUser.require();
+        AppUser me = CurrentUser.require();
         AppTeam t = teamRepo.findById(id).orElseThrow(
                 () -> new IllegalArgumentException("团队不存在: " + id));
+        if (me.getRole() != AppUser.Role.ADMIN && !id.equals(me.getTeamId())) {
+            throw new CurrentUser.ForbiddenException("只能查看自己所属团队的成员");
+        }
 
         List<Map<String, Object>> members = new ArrayList<>();
         for (AppUser u : userRepo.findByTeamId(id)) {

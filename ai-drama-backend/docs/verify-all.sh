@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
 # =============================================================================
-# 一把梭总验：启动 demo 档 → ① API 全量扫荡  ② 前端真浏览器逐页巡检  ③ 安全门禁  → 清理
+# 一把梭总验：⓪ 静态契约核对（配置可发现性 + 参数契约）→ 启动 demo 档 → ① API 全量扫荡  ② 前端真浏览器逐页巡检  ③ 安全门禁  → 清理
 #
 # 用法： bash docs/verify-all.sh
 #
-# 四个脚本的分工：
+# 各脚本的分工：
 #   verify-demo-e2e.sh     —— 后端侧：11 道工序是否跑到 COMPLETED、成片是否真有音轨、分发是否可发
 #   verify-api-sweep.py    —— 接口侧：把前端 api/*.js 里的每个调用都在真后端上打一遍
 #   ui-sweep.mjs           —— 页面侧：用本机 Edge headless 逐页打开，抓控制台报错/4xx/空白页
-#   verify-security.sh     —— 安全侧：认证/越权/模拟支付闸门/金额服务端推导（零成本，只写 1 积分）
-#   本脚本                 —— 把后三者串起来跑（它们自己不负责起服务）
+#   verify-security.sh     —— 安全侧：认证/越权（剧目+分发+团队三域）/模拟支付闸门/金额服务端推导（只写 1 积分）
+#   verify-config-keys.sh  —— 配置侧：**纯静态、不需要后端**（@Value 键必须在 application*.yml 里能查到）
+#   verify-api-params.sh   —— 契约侧：**纯静态、不需要后端**（前端发的 query/body 键，后端必须声明过/读到过）
+#   本脚本                 —— 把这几者串起来跑（它们自己不负责起服务）
+#
+# ⓪ 放最前面是因为这两个**零成本且不需要后端**：先证"代码里读的配置都写在配置里""前端发的参数
+#    后端真的收"，省得后面花几分钟跑完全链路，才发现某个开关/参数根本没生效。
 #
 # 沙箱约束：启动 + 测试 + 清理必须写在同一次进程调用内（trap EXIT 收口）。
 # =============================================================================
@@ -27,7 +32,7 @@ API=http://127.0.0.1:8080/api
 LOG=/tmp/drama-all
 
 rm -rf "$LOG"; mkdir -p "$LOG"
-RC_API=0; RC_UI=0; RC_SEC=0
+RC_API=0; RC_UI=0; RC_SEC=0; RC_CFG=0; RC_PARAM=0
 
 cleanup() {
   echo; echo "--- 清理进程 ---"
@@ -40,6 +45,16 @@ trap cleanup EXIT
 
 unset SERVER__PORT SERVER_PORT
 unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy
+
+# ---------------------------------------------------------------- ⓪ 静态契约核对（纯静态）
+echo "=== ⓪-a 配置可发现性（静态：@Value 键必须在 application*.yml 里能查到）==="
+bash "$ROOT/docs/verify-config-keys.sh" 2>&1 | tee "$LOG/config-keys.txt" | tail -12
+RC_CFG=${PIPESTATUS[0]}
+
+echo
+echo "=== ⓪-b 参数契约（静态：前端发的键，后端必须声明过/读到过）==="
+bash "$ROOT/docs/verify-api-params.sh" 2>&1 | tee "$LOG/api-params.txt" | tail -12
+RC_PARAM=${PIPESTATUS[0]}
 
 # ---------------------------------------------------------------- 起后端（demo 档）
 echo "=== 启动后端（demo 档）==="
@@ -92,9 +107,11 @@ echo
 echo "============================================================"
 echo "  总验结果"
 echo "============================================================"
+[ "$RC_CFG" -eq 0 ] && echo "  ✔ 配置可发现性：全绿" || echo "  ✘ 配置可发现性：有隐藏开关（见 $LOG/config-keys.txt）"
+[ "$RC_PARAM" -eq 0 ] && echo "  ✔ 参数契约：全绿（无静默丢弃）" || echo "  ✘ 参数契约：有传了但后端没声明/没读的键（见 $LOG/api-params.txt）"
 [ "$RC_API" -eq 0 ] && echo "  ✔ API 全量扫荡：全绿" || echo "  ✘ API 全量扫荡：有失败（见 $LOG/api-sweep.txt）"
 [ "$RC_UI"  -eq 0 ] && echo "  ✔ 前端逐页巡检：全绿" || echo "  ✘ 前端逐页巡检：有问题页（见 $LOG/ui-sweep.txt）"
 [ "$RC_SEC" -eq 0 ] && echo "  ✔ 安全门禁：全绿"     || echo "  ✘ 安全门禁：有失败（见 $LOG/security.txt）"
 echo "  日志目录：$LOG/"
 echo
-exit $([ "$RC_API" -eq 0 ] && [ "$RC_UI" -eq 0 ] && [ "$RC_SEC" -eq 0 ] && echo 0 || echo 1)
+exit $([ "$RC_API" -eq 0 ] && [ "$RC_UI" -eq 0 ] && [ "$RC_SEC" -eq 0 ] && [ "$RC_CFG" -eq 0 ] && [ "$RC_PARAM" -eq 0 ] && echo 0 || echo 1)

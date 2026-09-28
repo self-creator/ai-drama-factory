@@ -306,10 +306,17 @@ public class AnalyticsController {
         return out;
     }
 
-    /** 全局汇总（管理员看板）。 */
+    /**
+     * 全局汇总（**管理员看板**）。
+     *
+     * <p>★ 修复记录：注释写着"管理员看板"，实现里却只有 {@code CurrentUser.require()}——
+     * 于是任何登录用户都能拿到全站播放量/收入汇总。**注释与实现不一致**是这条规则的另一副面孔：
+     * 它不报错、不影响任何其它门禁，只在被人翻注释时才会暴露。
+     * 要么改注释、要么改实现；这里选择改实现（数据本来就是给管理员看板的）。
+     */
     @GetMapping("/global")
     public Map<String, Object> global(@RequestParam(defaultValue = "30") int days) {
-        CurrentUser.require();
+        AuthFilter.requireRole(AppUser.Role.ADMIN);
         int window = Math.max(1, Math.min(days, 365));
         LocalDate from = LocalDate.now().minusDays(window - 1L);
 

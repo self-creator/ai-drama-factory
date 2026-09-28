@@ -22,9 +22,11 @@ export const accountApi = {
   list: () => http.get('/accounts'),
   /** 绑定账号（不存明文凭证） */
   bind: (body) => http.post('/accounts', body),
-  authorize: (id, authorized) =>
-    http.post(`/accounts/${id}/authorize`, {}, { params: { authorized } }),
-  toggle: (id, enabled) => http.post(`/accounts/${id}/toggle`, {}, { params: { enabled } }),
+  // ★ 目标值必须走 **body**：后端从 @RequestBody 读（与 bind/update 同一约定）。
+  //   走 `params:` 会被 Spring 静默丢弃 ⇒ authorize 恒为 true、toggle 变成盲翻转，
+  //   界面提示"已取消授权"时服务端其实刚设成 true。门禁 docs/verify-api-params.sh 守这条。
+  authorize: (id, authorized) => http.post(`/accounts/${id}/authorize`, { authorized }),
+  toggle: (id, enabled) => http.post(`/accounts/${id}/toggle`, { enabled }),
   unbind: (id) => http.delete(`/accounts/${id}`),
   stats: () => http.get('/accounts/stats'),
 }

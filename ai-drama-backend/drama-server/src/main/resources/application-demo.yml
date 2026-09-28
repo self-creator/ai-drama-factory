@@ -42,3 +42,9 @@ drama:
     #   积分照常发放。默认档（生产形态）必须保持关闭 —— 否则任何登录用户都能给自己印钱，
     #   而账本对账恒等式**照样成立**（走的是正规入账入口），从账面上看不出问题。
     simulated-payment: true
+  # 演示档独有：启动后补齐"历史数据"（AnalyticsSnapshot / 计费流水 / 自有观察）。
+  # 计费依据取自 **task_log 里真实的工序+provider**，走同一个 charge() 入口，
+  # 所以 余额 = Σ(IN) − Σ(OUT) 这条对账恒等式照样成立。
+  # 唯一"编"的是自有观察，故烙 source=DEMO_SEED 并在界面打「演示」标签。
+  demo:
+    backfill: true

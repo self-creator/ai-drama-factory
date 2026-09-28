@@ -9,13 +9,23 @@
 # 守的判据：
 #   §1 认证   无 token / 坏 token → 401（不许 200，也不许 500）
 #   §2 垂直越权  非 ADMIN 调 ADMIN 专属口 → 403（端点从源码提取，不靠手抄）
-#   §3 水平越权  账本 / 流水 / 订阅 / 充值订单只能看到自己的
+#   §3 水平越权（剧目域）  列表与详情必须**同一口径**：读/写/删都 403，admin 自己仍 200
+#   §3b 账目隔离  对一个用户的操作不得改动他人余额
+#   §3c 水平越权（分发域）  排期单的列表 / 详情 / publish / cancel 全走剧目 owner 口径
+#   §3d 团队域  成员名单 + 邀请码不给非成员（邀请码是加入凭证）
 #   §4 金额参数  负数 / 0 / 超上限 → 400，且**余额一分不动**
 #   §5 ★ 模拟支付闸门（**档位相关**）
 #        demo 档：充值到账、订单 PAID、账本仍平
 #        default 档：充值必须被**拒绝**且余额一分不动；订阅不得新增积分
 #   §6 记账金额由服务端推导（客户端传 amountCents 不生效）
-#   §7 结算 / 收入看板仅 ADMIN 可见（含负例：非 ADMIN 403）
+#   §7 订阅赠送受同一闸门约束
+#   §8 结算 / 收入看板仅 ADMIN 可见（含负例：非 ADMIN 403）
+#
+# ★ 为什么 §3/§3c/§3d 要分域写：**同一个缺陷会在你没检查的域里原样复发**。
+#   本轮实测 —— §3 修好剧目域之后，分发域（DistributionController 的类内 `require(id)`
+#   只查存在不查归属、`list()` 不传 projectId 就 findAll）与团队域
+#   （任意登录用户可读他人 `inviteCode`）都还敞着，而**没有任何一条门禁会变红**。
+#   所以每新增一类"有归属的资源"，就必须补一节，否则等于给自己发了张"已修完"的假证。
 #
 # 用法：
 #   EXPECT_PROFILE=demo    BASE=http://127.0.0.1:8080 bash docs/verify-security.sh
@@ -26,6 +36,8 @@
 #   默认档：所有"发钱"操作都必须被拒（余额一分不动）。
 #           ⚠ 但**订阅行本身仍会建立**（这是正常的业务写，不是发钱）——
 #             所以默认档不叫"全程只读"，准确说法是"**金额零变化**"。
+#   §3d 在"库中尚无任何团队"时会**建一个**（首次运行；之后复用），
+#       这是业务写、不是发钱，两档都可接受。
 # =============================================================================
 set -u
 BASE="${BASE:-http://127.0.0.1:8080}"
@@ -135,6 +147,8 @@ for m in re.finditer(r'@GetMapping\(\s*"([^"]+)"', src):
     admin_eps.append("/api/admin" + m.group(1))
 # 另外两个域内 ADMIN-only 的 GET
 admin_eps += ["/api/revenue", "/api/revenue/rates", "/api/earnings"]
+# §2b：注释写着"管理员看板"、实现却漏了角色门的端点（本轮新修）
+admin_eps += ["/api/analytics/global"]
 admin_eps = sorted(set(p for p in admin_eps if "{" not in p))
 # 先确证这些端点对 admin 自己不是 403/404（否则"403"可能只是路径写错）
 usable = []
@@ -198,6 +212,89 @@ if PROFILE == "demo":
                                                     b2["admin"], b2["editor"]))
 else:
     skip("默认档不写数据 ⇒ 该断言只在 demo 档执行")
+
+# ------------------------------------------------------------------ §3c 分发域
+hdr("3c. 分发域归属：排期单列表/详情/写操作与剧目同一口径")
+# ★ 曾经的漏洞（本轮修复）：DistributionController 里有一个**类内私有 require(id)**，
+#   只 findById、不查归属；而 list() 不传 projectId 时直接 findAll()。
+#   于是同一份数据：/api/dramas/{id}/distributions 收口了，其余入口全开着——
+#   "同一个资源、多个入口、只收口了一个"的老毛病，这次复发在我自己的修复里。
+st, raw = req("GET", "/api/distributions", ADMIN)
+d = jget(raw)
+recs_all = d if isinstance(d, list) else (d.get("items") or [])
+st, raw = req("GET", "/api/distributions", REVIEWER)
+d = jget(raw)
+recs_rev = d if isinstance(d, list) else (d.get("items") or [])
+# ★ 断言口径：**"没有数据"不是"没有泄漏"**，两者必须分开。
+#   默认档排期单表本来就是空的 —— 若把 len(recs_all) > 0 一起塞进断言，
+#   就会把"无数据"误报成"越权"（本脚本第二版就栽在这：default 档 §3c 假红）。
+#   误报与没牙一样有害：它让人开始忽略红色。
+if recs_all:
+    res("列表口径：reviewer 看不到 admin 的排期单（%d 条 vs %d 条）" % (len(recs_rev), len(recs_all)),
+        len(recs_rev) == 0)
+else:
+    skip("库中没有排期单（默认档常见）⇒ 无法区分'无数据'与'无泄漏'，不做断言")
+if recs_all:
+    rid = recs_all[0].get("id")
+    rpid = recs_all[0].get("projectId")
+    st, _ = req("GET", "/api/distributions/%s" % rid, REVIEWER)
+    res("详情 reviewer->%s（须 403）" % st, st == 403)
+    st, _ = req("POST", "/api/distributions/%s/cancel" % rid, EDITOR, {})
+    res("EDITOR 取消他人排期 ->%s（须 403）" % st, st == 403)
+    st, _ = req("POST", "/api/distributions/%s/publish" % rid, EDITOR, {})
+    res("EDITOR 发布他人排期 ->%s（须 403）" % st, st == 403)
+    st, _ = req("GET", "/api/distributions?projectId=%s" % rpid, REVIEWER)
+    res("按他人 projectId 过滤 ->%s（须 403，不许静默返回空数组）" % st, st == 403)
+    st, _ = req("GET", "/api/distributions/%s" % rid, ADMIN)
+    res("同一条排期单 admin 自己仍可读 ->%s（须 200）" % st, st == 200)
+    # stats 必须与 list 同口径，并**回显 scope**——否则"列表过滤了、计数没过滤"= 没过滤
+    st, raw = req("GET", "/api/distributions/stats", ADMIN)
+    s_adm = jget(raw)
+    st, raw = req("GET", "/api/distributions/stats", REVIEWER)
+    s_rev = jget(raw)
+    res("stats 回显 scope：admin=ALL reviewer=MINE",
+        s_adm.get("scope") == "ALL" and s_rev.get("scope") == "MINE",
+        "admin=%s reviewer=%s" % (s_adm.get("scope"), s_rev.get("scope")))
+    res("stats 非管理员计数不超全站（%s <= %s）" % (s_rev.get("total"), s_adm.get("total")),
+        isinstance(s_rev.get("total"), int) and isinstance(s_adm.get("total"), int)
+        and s_rev["total"] <= s_adm["total"])
+else:
+    skip("库中没有排期单，无从构造越权用例")
+
+
+# ------------------------------------------------------------------ §3d 团队域
+def admin_team():
+    """admin 所属团队；没有就建一个（首次运行会建，之后复用）。"""
+    st, raw = req("GET", "/api/teams/mine", ADMIN)
+    t = jget(raw)
+    if isinstance(t, dict) and t.get("id"):
+        return t
+    req("POST", "/api/teams", ADMIN, {"name": "安全门禁团队"})
+    st, raw = req("GET", "/api/teams/mine", ADMIN)
+    t = jget(raw)
+    return t if isinstance(t, dict) and t.get("id") else None
+
+
+hdr("3d. 团队域：成员名单与邀请码不给非成员")
+# ★ 曾经的漏洞：members(id) 只做 CurrentUser.require()，而返回体里含 inviteCode
+#   （加入团队的凭证，本类注释自己写着"靠人口头/截图传递"）与每个成员的 credits。
+#   ⇒ 任意登录用户拿到团队 id 就能读出邀请码，密钥也就不再是密钥。
+team = admin_team()
+if team:
+    tid = team["id"]
+    code = team.get("inviteCode") or ""
+    st, raw = req("GET", "/api/teams/%s/members" % tid, REVIEWER)
+    res("reviewer 读他人团队成员 ->%s（须 403）" % st, st == 403)
+    # 断言"响应里没有那个密钥"。故意不把邀请码本身打进日志——
+    # 门禁的日志也是日志，把密钥写进去就白修了。
+    res("403 的正文不含邀请码", bool(code) and code not in raw.decode("utf-8", "ignore"),
+        "邀请码长度 %d" % len(code))
+    st, _ = req("GET", "/api/teams/%s/members" % tid, EDITOR)
+    res("editor（无团队）读他人团队 ->%s（须 403）" % st, st == 403)
+    st, _ = req("GET", "/api/teams/%s/members" % tid, ADMIN)
+    res("admin 读自己团队 ->%s（须 200）" % st, st == 200)
+else:
+    skip("无法取得 admin 所属团队，跳过团队域断言")
 
 # ------------------------------------------------------------------ §4 金额参数
 hdr("4. 金额参数：非法值必须被拒且余额不变")

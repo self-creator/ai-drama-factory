@@ -24,10 +24,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * 剧集项目服务：创建、启动、重试、查询。
@@ -424,5 +426,27 @@ public class DramaService {
                 .filter(Objects::nonNull)
                 .filter(p -> Objects.equals(p.getOwnerId(), ownerId))
                 .toList();
+    }
+
+    /**
+     * 当前用户可见的剧目 id 集合；**ADMIN 返回 {@code null}，语义是"不过滤"**
+     * （调用方必须写 {@code visible == null ? 不过滤 : visible.contains(...)}，
+     * 别把 null 当成"空集合"——那会让管理员看到 0 条）。
+     *
+     * <p>给"归属挂在剧目上、自身却没有 ownerId 字段"的资源用（如分发排期单
+     * {@code DistributionRecord} 只有 {@code projectId}/{@code createdBy}）。
+     * 这类资源的列表**必须**经过这一层，否则就是
+     * 「列表过滤了、详情没过滤」的反面：**详情过滤了、列表没过滤**，同样等于没过滤。
+     */
+    public Set<String> visibleProjectIds() {
+        AppUser u = CurrentUser.require();
+        if (u.getRole() == AppUser.Role.ADMIN) {
+            return null;
+        }
+        Set<String> ids = new HashSet<>();
+        for (DramaProject p : list(u.getId(), false)) {
+            ids.add(p.getId());
+        }
+        return ids;
     }
 }
