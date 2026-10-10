@@ -22,6 +22,10 @@ export const novelDirectApi = {
   regenerateAsset: (id, target, prompt, options = {}) =>
     http.post(`/novel-direct/${id}/regenerate-asset`, { target, prompt }, { timeout: 600000, ...options }),
 
+  // ── 产出资产明细（过程数据透明）：扫描项目目录全部产出，按环节分组 ──
+  artifacts: (id) => http.get(`/novel-direct/${id}/artifacts`),
+  scanArtifacts: (id) => http.post(`/novel-direct/${id}/artifacts/scan`, {}, { timeout: 120000 }),
+
   // ── 小说库（AI 生成的小说自动入库；查看/删除/复用/续写）──
   listLibrary: (page = 1, size = 20) => http.get('/novel-library', { params: { page, size } }),
   libraryDetail: (id) => http.get(`/novel-library/${id}`),

@@ -95,9 +95,21 @@
 
       <!-- ══════════ 页签二：生成编剧 ══════════ -->
       <el-tab-pane label="生成编剧" name="adapt">
-        <!-- 输入 -->
-        <el-card shadow="never" class="mb">
-          <template #header><b>① 输入小说</b><span class="hint ml8">粘贴小说正文，或从「AI 生成小说」页签点「生成编剧」带过来</span></template>
+        <!-- 步骤条：6 步，当前阶段高亮 -->
+        <el-steps :active="currentStep" finish-status="success" align-center class="mb step-bar">
+          <el-step title="① 输入" description="粘贴小说" />
+          <el-step title="② 编剧" description="事件图谱" />
+          <el-step title="③ 分镜" description="自校验" />
+          <el-step title="④ 素材" description="角色卡/场景图" />
+          <el-step title="⑤ 出片" description="ComfyUI" />
+          <el-step title="⑥ 资产" description="产出明细" />
+        </el-steps>
+
+        <!-- 阶段卡片（折叠联动步骤条） -->
+        <el-collapse v-model="stepOpen" class="step-collapse mb">
+        <!-- ① 输入 -->
+        <el-collapse-item :name="1">
+          <template #title><b>① 输入小说</b><span class="hint ml8">粘贴小说正文，或从「AI 生成小说」页签点「生成编剧」带过来</span></template>
           <el-input v-model="title" placeholder="作品标题（可空，AI 会自拟）" maxlength="100" class="mb8" />
           <el-input v-model="novelText" type="textarea" :rows="10"
             placeholder="粘贴小说正文（一章或几章，最多 20 万字）…" />
@@ -111,12 +123,14 @@
               {{ statusText }}（自动刷新中…）
             </span>
           </div>
-        </el-card>
+        </el-collapse-item>
+        </el-collapse>
 
-        <!-- 编剧确认 -->
-        <el-card v-if="detail && ['SCREENPLAY_RUNNING','SCREENPLAY_DONE','STORYBOARD_RUNNING'].includes(detail.status)" shadow="never" class="mb">
-          <template #header>
-            <b>①.5 编剧确认</b>
+        <!-- ② 编剧确认 -->
+        <el-collapse v-if="detail && ['SCREENPLAY_RUNNING','SCREENPLAY_DONE','STORYBOARD_RUNNING'].includes(detail.status)" v-model="stepOpen" class="step-collapse mb">
+        <el-collapse-item :name="2">
+          <template #title>
+            <b>② 编剧确认</b>
             <el-tag v-if="detail.status === 'SCREENPLAY_DONE'" type="warning" class="ml8">待确认</el-tag>
             <span class="hint ml8">{{ detail.summary }}</span>
           </template>
@@ -134,14 +148,16 @@
             <el-button type="primary" :loading="confirming" @click="onConfirmScreenplay">确认编剧，开始分镜拆分</el-button>
             <span class="hint">确认后进入分镜环节；不满意可修改小说后重新生成编剧</span>
           </div>
-        </el-card>
+        </el-collapse-item>
+        </el-collapse>
 
-        <!-- 自校验清单 -->
-        <el-card v-if="detail" shadow="never" class="mb">
-          <template #header>
-            <b>② 自校验检查清单</b>
-            <el-tag :type="checkTagType" class="ml8">{{ detail.checkOverall || '进行中' }}</el-tag>
-            <span class="hint ml8">由 prodline 流程引擎门禁核验（结构/锚点/视觉依据/事件溯源）</span>
+        <!-- ③ 分镜自校验 -->
+        <el-collapse v-if="detail && ['STORYBOARD_RUNNING','CHECKING','DONE','CONFIRMED','ASSETS_RUNNING','ASSETS_DONE','COMFY_BOOTING','PRODUCTION_RUNNING','PRODUCTION_DONE','PRODUCTION_FAILED','FAILED'].includes(detail.status)" v-model="stepOpen" class="step-collapse mb">
+        <el-collapse-item :name="3">
+          <template #title>
+            <b>③ 分镜自校验</b>
+            <el-tag :type="checkTagType" class="ml8" size="small">{{ detail.checkOverall || '进行中' }}</el-tag>
+            <span class="hint ml8">prodline 门禁核验（结构/锚点/视觉依据/事件溯源）</span>
           </template>
           <template v-if="detail.check && detail.check.storyboard">
             <div class="check-line">
@@ -162,7 +178,7 @@
               :title="`事件图谱未过门禁（${detail.check.events.errors.length} 项）`">
               <div v-for="(e, i) in detail.check.events.errors" :key="i">· {{ e }}</div>
             </el-alert>
-            <el-alert v-if="detail.errorMsg" type="error" :closable="false" :title="detail.errorMsg" class="mb8" />
+            <el-alert v-if="detail.errorMsg && detail.status === 'FAILED'" type="error" :closable="false" :title="detail.errorMsg" class="mb8" />
           </template>
 
           <el-table v-if="shots.length" :data="pagedShots" size="small" border class="mb8" :row-class-name="shotRowClass">
@@ -193,13 +209,34 @@
               <span class="hint">会重新调用 LLM 拆分并再次自校验；已有产物会被覆盖</span>
             </template>
           </div>
-
-          <div class="actions" v-if="detail.status === 'CONFIRMED'">
-            <el-button type="primary" :loading="asseting" @click="onGenAssets">下一步：自动出角色卡与场景图</el-button>
-            <span class="hint">出完会生成素材验收清单，确认后才开跑成片</span>
-          </div>
           <el-alert v-if="detail.status === 'CONFIRMED' && confirmResult" type="success" :closable="false"
             :title="'分镜已落盘：' + confirmResult.projectDir" class="mb8" />
+        </el-collapse-item>
+        </el-collapse>
+
+        <!-- ④ 素材生成与验收 -->
+        <el-collapse v-if="detail && ['CONFIRMED','ASSETS_RUNNING','ASSETS_DONE','COMFY_BOOTING','PRODUCTION_RUNNING','PRODUCTION_DONE','PRODUCTION_FAILED'].includes(detail.status)" v-model="stepOpen" class="step-collapse mb">
+        <el-collapse-item :name="4">
+          <template #title>
+            <b>④ 素材生成与验收</b>
+            <el-tag v-if="detail.assets" :type="detail.assets.overall === 'PASS' ? 'success' : 'danger'" size="small" class="ml8">
+              {{ detail.assets.overall || '—' }}</el-tag>
+            <span class="hint ml8">角色定妆卡 / 场景图（ComfyUI Qwen-Image）</span>
+          </template>
+          <div class="actions" v-if="detail.status === 'CONFIRMED'">
+            <el-button type="primary" :loading="asseting" @click="onGenAssets">自动出角色卡与场景图</el-button>
+            <span class="hint">出完会生成素材验收清单，确认后才开跑成片</span>
+          </div>
+          <div v-if="detail.status === 'ASSETS_RUNNING'" class="mb8" style="display:flex;align-items:center;gap:12px;">
+            <el-alert type="info" :closable="false" title="角色卡/场景图生成中（ComfyUI，逐张 1~3 分钟）…" style="flex:1;" />
+            <el-button size="small" :loading="refreshing" @click="manualRefresh">刷新</el-button>
+          </div>
+          <el-alert v-if="detail.status === 'FAILED' && detail.errorMsg" type="error" :closable="false" class="mb8">
+            <template #title>
+              失败：{{ detail.errorMsg }}
+              <el-button size="small" type="warning" style="margin-left:12px;" :loading="confirming" @click="onRetryAssets">重试生成素材</el-button>
+            </template>
+          </el-alert>
 
           <!-- 素材验收清单（二道门） -->
           <template v-if="detail.status === 'ASSETS_DONE' || (detail.assets && ['ASSETS_DONE','PRODUCTION_RUNNING','PRODUCTION_DONE','PRODUCTION_FAILED'].includes(detail.status))">
@@ -207,7 +244,7 @@
               <b>素材验收清单</b>
               <el-tag :type="detail.assets?.overall === 'PASS' ? 'success' : 'danger'" size="small" class="ml8">
                 {{ detail.assets?.overall || '—' }}</el-tag>
-              <span class="hint ml8">逐张核对：角色定妆卡 / 场景图（ComfyUI Qwen-Image）</span>
+              <span class="hint ml8">逐张核对：角色定妆卡 / 场景图</span>
             </div>
             <el-row :gutter="12" class="mb8">
               <el-col v-for="a in allAssets" :key="a.file" :span="8" :lg="6">
@@ -242,20 +279,78 @@
               <el-button v-else type="warning" disabled>素材自校验未过（有缺图），请重试生成</el-button>
             </div>
           </template>
-          <div v-if="detail.status === 'ASSETS_RUNNING'" class="mb8" style="display:flex;align-items:center;gap:12px;">
-            <el-alert type="info" :closable="false" title="角色卡/场景图生成中（ComfyUI，逐张 1~3 分钟）…" style="flex:1;" />
-            <el-button size="small" :loading="refreshing" @click="manualRefresh">刷新</el-button>
-          </div>
+        </el-collapse-item>
+        </el-collapse>
+
+        <!-- ⑤ 出片 -->
+        <el-collapse v-if="detail && ['COMFY_BOOTING','PRODUCTION_RUNNING','PRODUCTION_DONE','PRODUCTION_FAILED'].includes(detail.status)" v-model="stepOpen" class="step-collapse mb">
+        <el-collapse-item :name="5">
+          <template #title>
+            <b>⑤ 出片</b>
+            <el-tag :type="detail.status === 'PRODUCTION_DONE' ? 'success' : 'warning'" size="small" class="ml8">
+              {{ statusTextOf(detail.status) }}</el-tag>
+          </template>
           <el-alert v-if="detail.status === 'COMFY_BOOTING'" type="info" :closable="false" class="mb8"
             title="成片模块（ComfyUI）冷启动中：约 1~3 分钟，就绪后自动继续出片（请勿重复点击）" />
-          <el-alert v-if="detail.status === 'FAILED' && detail.errorMsg" type="error" :closable="false" class="mb8">
-            <template #title>
-              失败：{{ detail.errorMsg }}
-              <el-button size="small" type="warning" style="margin-left:12px;" :loading="confirming" @click="onRetryAssets">重试生成素材</el-button>
-            </template>
-          </el-alert>
           <el-alert v-if="detail.status === 'PRODUCTION_RUNNING'" type="success" :closable="false"
             :title="'分镜成片生产中：profile 已代填 ' + (detail.profilePath || '') + '，台账见 ' + runWatch" class="mb8" />
+          <el-alert v-if="detail.status === 'PRODUCTION_DONE'" type="success" :closable="false"
+            title="成片已完成！可在下方「产出资产明细」查看全部产出（单镜视频/成片/验收单）" class="mb8" />
+          <el-alert v-if="detail.status === 'PRODUCTION_FAILED' && detail.errorMsg" type="error" :closable="false" :title="detail.errorMsg" class="mb8" />
+        </el-collapse-item>
+        </el-collapse>
+
+        <!-- ══════════ 项目存档区（与在跑流程分开） ══════════ -->
+        <el-divider content-position="left"><b>项目存档</b><span class="hint ml8">过程数据全透明，有明细可查</span></el-divider>
+
+        <!-- 产出资产明细（过程数据透明） -->
+        <el-card v-if="detail && detail.projectDir" shadow="never" class="mb">
+          <template #header>
+            <b>产出资产明细</b>
+            <el-tag size="small" type="info" class="ml8">{{ artifacts.totalCount || 0 }} 项 / {{ fmtSize(artifacts.totalSize || 0) }}</el-tag>
+            <span class="hint ml8">扫描项目目录全部产出（含 ComfyUI 单镜视频、验收单、分镜、角色卡等），过程数据全透明</span>
+            <el-button size="small" text type="primary" style="float:right;" :loading="artifactsLoading" @click="rescanArtifacts">重扫盘</el-button>
+          </template>
+          <el-collapse v-model="artifactOpen">
+            <el-collapse-item v-for="g in artifactGroups" :key="g.key" :name="g.key">
+              <template #title>
+                <b>{{ g.label }}</b>
+                <el-tag size="small" class="ml8">{{ g.items.length }}</el-tag>
+                <span v-if="g.items.length === 0" class="hint ml8">暂无</span>
+              </template>
+              <el-row :gutter="10">
+                <el-col v-for="a in g.items" :key="a.path" :xs="24" :sm="12" :md="8" :lg="6" class="mb8">
+                  <el-card shadow="hover" body-style="padding:6px" class="artifact-card" @click="onPreviewArtifact(a)">
+                    <!-- 图片：缩略 -->
+                    <el-image v-if="a.kind === 'image'" :src="rawUrl(a.path)" fit="cover"
+                      style="width:100%;height:120px" :preview-src-list="[rawUrl(a.path)]" preview-teleported
+                      @click.stop />
+                    <!-- 视频：内嵌缩略 -->
+                    <video v-else-if="a.kind === 'video'" :src="rawUrl(a.path)"
+                      style="width:100%;height:120px;object-fit:cover" preload="metadata" controls @click.stop />
+                    <!-- 音频：内嵌控件 -->
+                    <div v-else-if="a.kind === 'audio'" class="audio-thumb">
+                      <el-icon size="32"><Headset /></el-icon>
+                      <audio :src="rawUrl(a.path)" controls style="width:100%" @click.stop />
+                    </div>
+                    <!-- JSON/MD/文本：图标 + 行数提示 -->
+                    <div v-else class="text-thumb">
+                      <el-icon size="32"><Document /></el-icon>
+                      <span class="hint">{{ a.kind }}</span>
+                    </div>
+                    <div class="artifact-meta">
+                      <span class="artifact-name" :title="a.name">{{ a.name }}</span>
+                      <span class="artifact-size">{{ fmtSize(a.size) }}</span>
+                    </div>
+                    <div v-if="a.shot" class="artifact-meta">
+                      <el-tag size="small" type="primary">{{ a.shot }}</el-tag>
+                      <span class="hint ml8">{{ a.mtime }}</span>
+                    </div>
+                  </el-card>
+                </el-col>
+              </el-row>
+            </el-collapse-item>
+          </el-collapse>
         </el-card>
 
         <!-- 历史任务 -->
@@ -327,6 +422,14 @@
         <el-button type="success" @click="useViewedToAdapt">用这篇生成编剧</el-button>
       </template>
     </el-dialog>
+
+    <!-- 产出资产文件内容预览（JSON/MD/TXT） -->
+    <el-dialog v-model="previewVisible" :title="previewArtifact?.name" width="820px" top="5vh" destroy-on-close>
+      <div class="hint mb8">
+        {{ previewArtifact?.rel }} · {{ fmtSize(previewArtifact?.size || 0) }} · {{ previewArtifact?.mtime }}
+      </div>
+      <div v-loading="previewLoading" class="preview-content">{{ previewContent }}</div>
+    </el-dialog>
   </div>
 </template>
 
@@ -335,6 +438,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { novelDirectApi } from '@/api/novelDirect'
 import PageHeader from '@/components/PageHeader.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { Document, Headset } from '@element-plus/icons-vue'
 
 const activeTab = ref('gen')
 
@@ -772,6 +876,129 @@ function shotRowClass({ row }) {
 
 watch(() => detail.value?.assets, () => syncAssetPrompts(), { deep: true })
 
+// ── 页签二状态：步骤推导 + 折叠联动 ────────────────────────
+/** 根据 detail.status 推导当前在第几步（0=输入 1=编剧 2=分镜 3=素材 4=出片 5=资产）。 */
+const currentStep = computed(() => {
+  const s = detail.value?.status || task.value?.status
+  if (!s || s === 'PENDING') return 0
+  if (['SCREENPLAY_RUNNING', 'SCREENPLAY_DONE'].includes(s)) return 1
+  if (['STORYBOARD_RUNNING', 'CHECKING', 'DONE'].includes(s)) return 2
+  if (['CONFIRMED', 'ASSETS_RUNNING', 'ASSETS_DONE', 'FAILED'].includes(s)) return 3
+  if (['COMFY_BOOTING', 'PRODUCTION_RUNNING', 'PRODUCTION_FAILED'].includes(s)) return 4
+  if (s === 'PRODUCTION_DONE') return 5
+  return 0
+})
+/** 折叠面板展开项：默认展开当前步骤（+1 因为 el-collapse-item 的 name 从 1 开始）。 */
+const stepOpen = ref([])
+watch(currentStep, (v) => { stepOpen.value = [v + 1] }, { immediate: true })
+
+// ── 产出资产明细（过程数据透明）──────────────────────────
+const artifacts = ref({ totalCount: 0, totalSize: 0, groups: {} })
+const artifactsLoading = ref(false)
+/** 默认展开有内容的组；空组默认收起 */
+const artifactOpen = ref([])
+const previewArtifact = ref(null)  // 当前正在预览的 JSON/MD/文本文件
+const previewVisible = ref(false)
+const previewContent = ref('')
+const previewLoading = ref(false)
+
+const GROUP_ORDER = ['storyboard', 'events', 'chars', 'scenes', 'shots', 'edl', 'config', 'delivery', 'accept', 'qc']
+const GROUP_LABELS = {
+  storyboard: '分镜（含多版本）', events: '事件图谱', chars: '角色定妆图', scenes: '场景图',
+  shots: '单镜视频/音频/首帧', edl: 'EDL/剪辑单', config: '流程配置',
+  delivery: '交付产物（成片/字幕/验收单）', accept: '口型验收临时', qc: '分镜语言门禁',
+}
+
+const artifactGroups = computed(() => {
+  const g = artifacts.value.groups || {}
+  return GROUP_ORDER.filter(k => g[k]).map(k => ({ key: k, label: GROUP_LABELS[k] || k, items: (g[k].items || []) }))
+})
+
+async function loadArtifacts() {
+  const id = detail.value?.id || task.value?.id
+  if (!id) return
+  artifactsLoading.value = true
+  try {
+    // 先 GET 查表（快）；表空则后端自动扫盘落库一次
+    let r = await novelDirectApi.artifacts(id)
+    artifacts.value = r
+    // 默认展开有内容的组
+    const opens = []
+    for (const k of GROUP_ORDER) {
+      const grp = (r.groups || {})[k]
+      if (grp && grp.items && grp.items.length > 0) opens.push(k)
+    }
+    artifactOpen.value = opens
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.message || e.message || '产出资产加载失败')
+  } finally {
+    artifactsLoading.value = false
+  }
+}
+
+/** "刷新"按钮：重扫盘 + upsert 落库（补新文件、更新 size/mtime）。 */
+async function rescanArtifacts() {
+  const id = detail.value?.id || task.value?.id
+  if (!id) return
+  artifactsLoading.value = true
+  try {
+    const r = await novelDirectApi.scanArtifacts(id)
+    artifacts.value = r
+    const opens = []
+    for (const k of GROUP_ORDER) {
+      const grp = (r.groups || {})[k]
+      if (grp && grp.items && grp.items.length > 0) opens.push(k)
+    }
+    artifactOpen.value = opens
+    ElMessage.success('已重扫盘并落库（' + (r.totalCount || 0) + ' 项）')
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.message || e.message || '重扫失败')
+  } finally {
+    artifactsLoading.value = false
+  }
+}
+
+/** 给后端 /file-raw 的 URL（带白名单 + 跨域 escape）。 */
+function rawUrl(path) {
+  return '/api/novel-direct/file-raw?path=' + encodeURIComponent(path)
+}
+
+/** 字节转可读大小。 */
+function fmtSize(bytes) {
+  if (!bytes) return '0 B'
+  const u = ['B', 'KB', 'MB', 'GB']
+  let i = 0, s = bytes
+  while (s >= 1024 && i < u.length - 1) { s /= 1024; i++ }
+  return s.toFixed(i === 0 ? 0 : 1) + ' ' + u[i]
+}
+
+/** 点击 JSON/MD/文本：弹窗显示内容。图片/视频/音频：默认行为（el-image preview / video controls）。 */
+async function onPreviewArtifact(a) {
+  if (['image', 'video', 'audio'].includes(a.kind)) return  // 已有原生预览，不弹窗
+  if (a.size > 2_000_000) {
+    ElMessage.warning('文件过大（' + fmtSize(a.size) + '），请在文件管理器中查看')
+    return
+  }
+  previewArtifact.value = a
+  previewVisible.value = true
+  previewContent.value = ''
+  previewLoading.value = true
+  try {
+    const r = await fetch(rawUrl(a.path))
+    previewContent.value = await r.text()
+  } catch (e) {
+    previewContent.value = '读取失败：' + e.message
+  } finally {
+    previewLoading.value = false
+  }
+}
+
+watch(() => detail.value?.id, () => {
+  // 切换任务时清空产出明细，避免显示上一个项目的资产
+  artifacts.value = { totalCount: 0, totalSize: 0, groups: {} }
+  if (detail.value?.id && detail.value.projectDir) loadArtifacts()
+})
+
 /** 自校验未通过时：从 SCREENPLAY_DONE 重新跑分镜（保留已确认的编剧产物）。 */
 async function onRetryStoryboard() {
   if (!task.value?.id) return
@@ -808,4 +1035,19 @@ onBeforeUnmount(() => stopTimer())
 .nd-tabs :deep(.el-tabs__item) { font-size: 15px; }
 .mt8 { margin-top: 8px; }
 :deep(.shot-no-events) { background-color: var(--el-color-danger-light-9) !important; }
+
+/* 产出资产明细 */
+.artifact-card { cursor: pointer; }
+.artifact-card :deep(.el-card__body) { padding: 6px; }
+.artifact-meta { display: flex; justify-content: space-between; align-items: center; margin-top: 4px; font-size: 12px; }
+.artifact-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 70%; }
+.artifact-size { color: var(--el-text-color-secondary); flex-shrink: 0; }
+.audio-thumb, .text-thumb { height: 120px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; }
+.preview-content { white-space: pre-wrap; word-break: break-word; line-height: 1.6; max-height: 65vh; overflow: auto; font-family: 'Consolas', 'Microsoft YaHei', monospace; font-size: 13px; }
+
+/* 步骤条 + 阶段折叠 */
+.step-bar { padding: 12px 0 0; }
+.step-collapse { border: none; }
+.step-collapse :deep(.el-collapse-item__header) { font-size: 15px; font-weight: 500; padding: 0 12px; }
+.step-collapse :deep(.el-collapse-item__content) { padding: 12px; }
 </style>

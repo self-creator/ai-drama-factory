@@ -47,6 +47,7 @@ public class NovelDirectService {
     private final NovelDirectRepo repo;
     private final DramaKernel kernel;
     private final com.drama.server.repo.NovelLibraryRepo novelLibraryRepo;
+    private final com.drama.server.repo.NovelDirectArtifactRepo artifactRepo;
 
     /** prodline 引擎模块根目录（Maven 统一管理，胖 jar 在 target/）。 */
     @Value("${drama.prodline.home:D:/project/code/ai-drama/ai-drama-backend/prodline-engine}")
@@ -63,10 +64,12 @@ public class NovelDirectService {
     });
 
     public NovelDirectService(NovelDirectRepo repo, DramaKernel kernel,
-                              com.drama.server.repo.NovelLibraryRepo novelLibraryRepo) {
+                              com.drama.server.repo.NovelLibraryRepo novelLibraryRepo,
+                              com.drama.server.repo.NovelDirectArtifactRepo artifactRepo) {
         this.repo = repo;
         this.kernel = kernel;
         this.novelLibraryRepo = novelLibraryRepo;
+        this.artifactRepo = artifactRepo;
     }
 
     /** 创建直通任务并立即返回（适配在后台线程跑，前端轮询 GET /{id}）。 */
@@ -387,7 +390,9 @@ public class NovelDirectService {
         }
         String dir = p.getProjectDir();
         repo.delete(p);
-        log.info("[novel-direct] 删除任务 id={} status={} force={} dir={}", id, st, force, dir);
+        // 级联清理产出资产记录（磁盘文件不删，只清表）
+        artifactRepo.deleteByProjectId(id);
+        log.info("[novel-direct] 删除任务 id={} status={} force={} dir={} artifacts 清理", id, st, force, dir);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("deleted", id);
         out.put("status", st == null ? "" : st.name());
@@ -1309,9 +1314,14 @@ public class NovelDirectService {
 
     /** 素材图片预览（白名单：只允许 projectsRoot 下的文件，防目录穿越）。 */
     public Path previewFile(String path) {
-        Path root = Path.of(projectsRoot).toAbsolutePath().normalize();
         Path f = Path.of(path).toAbsolutePath().normalize();
-        if (!f.startsWith(root)) throw new IllegalArgumentException("越界路径，仅允许项目产物目录");
+        // 双白名单：projectsRoot（项目产物）+ comfyOutput（单镜视频/音频/首帧）
+        // 两个都是"项目自产文件"——ComfyUI output/novel_direct_{id}/ 是该项目的单镜产出
+        Path projectsRootPath = Path.of(projectsRoot).toAbsolutePath().normalize();
+        Path comfyOutputPath = Path.of(comfyOutput).toAbsolutePath().normalize();
+        if (!f.startsWith(projectsRootPath) && !f.startsWith(comfyOutputPath)) {
+            throw new IllegalArgumentException("越界路径，仅允许项目产物目录或 ComfyUI 输出目录");
+        }
         if (!Files.isRegularFile(f)) throw new IllegalArgumentException("文件不存在");
         return f;
     }
@@ -1488,6 +1498,315 @@ public class NovelDirectService {
 
     private static String sanitize(String s) {
         return s.replaceAll("[\\\\/:*?\"<>|\\s]", "_");
+    }
+
+    // ════════════════════════════ 产出资产明细（过程数据透明） ════════════════════════════
+
+    /**
+     * 某项目的全部产出资产，按环节分组返回（前端"产出资产明细"面板用）。
+     *
+     * <p>2026-10-11 改造为落库模式：
+     * <ol>
+     *   <li>默认从 {@code novel_direct_artifact} 表里查（快、带完整元数据）；</li>
+     *   <li>表里没数据（新项目首次打开）→ 自动扫盘一次落库；</li>
+     *   <li>"刷新"按钮调 {@link #scanArtifacts} 重新扫盘 + upsert（补新文件、更新 size/mtime）。</li>
+     * </ol>
+     */
+    public Map<String, Object> artifacts(Long id) {
+        NovelDirectProject p = must(id);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("id", p.getId());
+        out.put("title", p.getTitle());
+        out.put("status", p.getStatus().name());
+        out.put("projectDir", p.getProjectDir());
+
+        // 表里没数据 → 自动扫盘落库一次（首次打开 / 历史项目补录）
+        List<com.drama.server.model.entity.NovelDirectArtifact> records =
+                artifactRepo.findByProjectIdOrderByStageAscShotIdAscFileNameAsc(id);
+        if (records.isEmpty()) {
+            records = scanAndPersistArtifacts(id);
+        }
+
+        // 按 stage 分组
+        Map<String, List<Map<String, Object>>> groups = new LinkedHashMap<>();
+        for (String stage : STAGE_ORDER) {
+            groups.put(stage, new ArrayList<>());
+        }
+        for (com.drama.server.model.entity.NovelDirectArtifact a : records) {
+            String stage = a.getStage();
+            groups.computeIfAbsent(stage, k -> new ArrayList<>()).add(artifactToView(a));
+        }
+
+        // 总数与总大小
+        int totalCount = 0;
+        long totalSize = 0;
+        for (List<Map<String, Object>> items : groups.values()) {
+            totalCount += items.size();
+            for (Map<String, Object> m : items) {
+                if (m.get("size") instanceof Long sz) totalSize += sz;
+            }
+        }
+
+        // 给每个 group 包上 label
+        Map<String, Object> labeled = new LinkedHashMap<>();
+        for (String stage : STAGE_ORDER) {
+            labeled.put(stage, Map.of("label", STAGE_LABELS.getOrDefault(stage, stage),
+                    "items", groups.getOrDefault(stage, List.of())));
+        }
+
+        out.put("groups", labeled);
+        out.put("totalCount", totalCount);
+        out.put("totalSize", totalSize);
+        return out;
+    }
+
+    /** 扫盘 + upsert 落库（"刷新"按钮 / 首次打开自动触发）。返回落库后的全部记录。 */
+    public List<com.drama.server.model.entity.NovelDirectArtifact> scanAndPersistArtifacts(Long id) {
+        NovelDirectProject p = must(id);
+        String dir = p.getProjectDir();
+        List<com.drama.server.model.entity.NovelDirectArtifact> saved = new ArrayList<>();
+        if (dir == null || dir.isBlank()) return saved;
+
+        Path projectDir = Path.of(dir);
+        Path projectRoot = projectDir.getParent() != null ? projectDir.getParent().getParent().getParent() : null;
+
+        // projectDir 根目录：按前缀分桶
+        Map<String, List<Map<String, Object>>> byPrefix = scanDirByPrefix(projectDir);
+        upsertArtifacts(id, "storyboard", byPrefix.get("storyboard"));
+        upsertArtifacts(id, "events", byPrefix.get("events"));
+        upsertArtifacts(id, "edl", byPrefix.get("edl"));
+        upsertArtifacts(id, "config", byPrefix.get("config"));
+
+        // 子目录与外部目录
+        upsertArtifacts(id, "chars", scanDir(dir + "/charCards"));
+        upsertArtifacts(id, "delivery", scanDir(dir + "/_delivery"));
+        upsertArtifacts(id, "accept", scanDir(dir + "/_accept_tmp"));
+        upsertArtifacts(id, "qc", scanSingleFile(dir + "/_shotlang_warn.json"));
+        upsertArtifacts(id, "shots", scanDir(comfyOutput + "/novel_direct_" + id));
+        if (projectRoot != null) {
+            upsertArtifacts(id, "scenes", scanDir(projectRoot.resolve("场景库").toString()));
+        }
+
+        return artifactRepo.findByProjectIdOrderByStageAscShotIdAscFileNameAsc(id);
+    }
+
+    /** 扫一个目录返回 fileInfo 列表（与 addGroup 同样的过滤逻辑，但不分组）。 */
+    private List<Map<String, Object>> scanDir(String pathStr) {
+        if (pathStr == null || pathStr.isBlank()) return List.of();
+        Path path = Path.of(pathStr);
+        List<Map<String, Object>> items = new ArrayList<>();
+        if (java.nio.file.Files.isRegularFile(path)) {
+            items.add(fileInfo(path, path.getParent()));
+        } else if (java.nio.file.Files.isDirectory(path)) {
+            try (var stream = java.nio.file.Files.walk(path, 1)) {
+                stream.filter(java.nio.file.Files::isRegularFile)
+                        .filter(p -> !p.getFileName().toString().contains(".bak"))
+                        .filter(p -> !p.toString().endsWith(".tmp"))
+                        .filter(p -> !p.getFileName().toString().startsWith("_"))
+                        .forEach(p -> items.add(fileInfo(p, path)));
+            } catch (Exception ignore) { }
+        }
+        return items;
+    }
+
+    /** 扫单个文件（如 _shotlang_warn.json）。 */
+    private List<Map<String, Object>> scanSingleFile(String pathStr) {
+        if (pathStr == null || pathStr.isBlank()) return List.of();
+        Path path = Path.of(pathStr);
+        if (!java.nio.file.Files.isRegularFile(path)) return List.of();
+        return List.of(fileInfo(path, path.getParent()));
+    }
+
+    /** 把扫盘结果 upsert 到表：同 projectId+filePath → 更新 size/mtime/kind/shotId；新文件 → 插入。 */
+    @Transactional
+    protected void upsertArtifacts(Long projectId, String stage, List<Map<String, Object>> items) {
+        if (items == null) return;
+        for (Map<String, Object> m : items) {
+            String filePath = String.valueOf(m.get("path"));
+            String fileName = String.valueOf(m.get("name"));
+            long size = m.get("size") instanceof Long sz ? sz : 0L;
+            String kind = String.valueOf(m.get("kind"));
+            String shotId = m.get("shot") != null ? String.valueOf(m.get("shot")) : null;
+            // 解析 mtime（"yyyy-MM-dd HH:mm:ss" → Instant，按系统时区）
+            java.time.Instant producedAt = null;
+            String mtimeStr = m.get("mtime") != null ? String.valueOf(m.get("mtime")) : "";
+            if (mtimeStr.length() >= 19) {
+                try {
+                    producedAt = java.time.LocalDateTime.parse(mtimeStr,
+                            java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))
+                            .atZone(java.time.ZoneId.systemDefault()).toInstant();
+                } catch (Exception ignore) { }
+            }
+
+            com.drama.server.model.entity.NovelDirectArtifact a =
+                    artifactRepo.findByProjectIdAndFilePath(projectId, filePath)
+                            .orElseGet(() -> {
+                                com.drama.server.model.entity.NovelDirectArtifact n = new com.drama.server.model.entity.NovelDirectArtifact();
+                                n.setProjectId(projectId);
+                                n.setFilePath(filePath);
+                                return n;
+                            });
+            a.setStage(stage);
+            a.setFileName(fileName);
+            a.setFileSize(size);
+            a.setKind(kind);
+            a.setShotId(shotId);
+            if (producedAt != null) a.setProducedAt(producedAt);
+            artifactRepo.save(a);
+        }
+    }
+
+    /** entity → 前端 view（与 fileInfo 结构一致，但来自表）。 */
+    private static Map<String, Object> artifactToView(com.drama.server.model.entity.NovelDirectArtifact a) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("path", a.getFilePath());
+        m.put("name", a.getFileName());
+        m.put("size", a.getFileSize() != null ? a.getFileSize() : 0L);
+        m.put("mtime", a.getProducedAt() != null
+                ? a.getProducedAt().toString().replace("T", " ").substring(0, 19) : "");
+        m.put("kind", a.getKind() != null ? a.getKind() : "other");
+        if (a.getShotId() != null && !a.getShotId().isBlank()) m.put("shot", a.getShotId());
+        m.put("stage", a.getStage());
+        m.put("artifactId", a.getId());
+        return m;
+    }
+
+    /** 环节顺序（前端展示用）。 */
+    private static final java.util.List<String> STAGE_ORDER =
+            java.util.List.of("storyboard", "events", "chars", "scenes", "shots",
+                    "edl", "config", "delivery", "accept", "qc");
+    private static final Map<String, String> STAGE_LABELS = Map.of(
+            "storyboard", "分镜（含多版本）",
+            "events", "事件图谱",
+            "chars", "角色定妆图",
+            "scenes", "场景图",
+            "shots", "单镜视频/音频/首帧",
+            "edl", "EDL/剪辑单",
+            "config", "流程配置",
+            "delivery", "交付产物（成片/字幕/验收单）",
+            "accept", "口型验收",
+            "qc", "分镜语言门禁"
+    );
+
+    /** 把一个目录（或单文件）下所有非 .bak/.tmp 文件加入 groups[name]。
+     * 目录不存在 → 空 List（前端显示「暂无」）。 */
+    @SuppressWarnings("unchecked")
+    private void addGroup(Map<String, Object> groups, String name, String label, String pathStr) {
+        if (pathStr == null || pathStr.isBlank()) {
+            groups.put(name, Map.of("label", label, "items", List.of()));
+            return;
+        }
+        Path path = Path.of(pathStr);
+        List<Map<String, Object>> items = new ArrayList<>();
+        if (java.nio.file.Files.isRegularFile(path)) {
+            items.add(fileInfo(path, path.getParent()));
+        } else if (java.nio.file.Files.isDirectory(path)) {
+            try (var stream = java.nio.file.Files.walk(path, 1)) {
+                stream.filter(java.nio.file.Files::isRegularFile)
+                        .filter(p -> !p.getFileName().toString().contains(".bak"))
+                        .filter(p -> !p.toString().endsWith(".tmp"))
+                        .filter(p -> !p.getFileName().toString().startsWith("_"))
+                        .forEach(p -> items.add(fileInfo(p, path)));
+            } catch (Exception ignore) { }
+        }
+        sortItems(items);
+        groups.put(name, Map.of("label", label, "items", items));
+    }
+
+    /** 直接把已分好的 items 放进 groups[name]（scanDirByPrefix 产出的）。 */
+    private void addGroupItems(Map<String, Object> groups, String name, String label,
+                               List<Map<String, Object>> items) {
+        List<Map<String, Object>> sorted = items == null ? List.of() : new ArrayList<>(items);
+        sortItems((List<Map<String, Object>>) (List<?>) sorted);
+        groups.put(name, Map.of("label", label, "items", sorted));
+    }
+
+    /**
+     * 单次扫描 projectDir 根目录，按**文件名前缀**把文件分到 4 个桶：
+     * storyboard* / novel-events* / edl* / 其他（prodline*.json、h3native*.json → config）。
+     * 这样同目录只扫一次，避免同一文件在 4 个组里重复出现。
+     */
+    private Map<String, List<Map<String, Object>>> scanDirByPrefix(Path dir) {
+        Map<String, List<Map<String, Object>>> out = new LinkedHashMap<>();
+        out.put("storyboard", new ArrayList<>());
+        out.put("events", new ArrayList<>());
+        out.put("edl", new ArrayList<>());
+        out.put("config", new ArrayList<>());
+        if (dir == null || !java.nio.file.Files.isDirectory(dir)) return out;
+        try (var stream = java.nio.file.Files.walk(dir, 1)) {
+            stream.filter(java.nio.file.Files::isRegularFile)
+                    .filter(p -> !p.getFileName().toString().contains(".bak"))
+                    .filter(p -> !p.toString().endsWith(".tmp"))
+                    .filter(p -> !p.getFileName().toString().startsWith("_"))
+                    .forEach(p -> {
+                        String ln = p.getFileName().toString().toLowerCase();
+                        if (ln.startsWith("storyboard")) out.get("storyboard").add(fileInfo(p, dir));
+                        else if (ln.startsWith("novel-events")) out.get("events").add(fileInfo(p, dir));
+                        else if (ln.startsWith("edl")) out.get("edl").add(fileInfo(p, dir));
+                        else out.get("config").add(fileInfo(p, dir));
+                    });
+        } catch (Exception ignore) { }
+        return out;
+    }
+
+    /** 统一排序：先按 shot id（sNN），再按文件名。 */
+    @SuppressWarnings("unchecked")
+    private void sortItems(List<Map<String, Object>> items) {
+        items.sort((a, b) -> {
+            String sa = shotId(String.valueOf(a.get("name")));
+            String sb = shotId(String.valueOf(b.get("name")));
+            if (!sa.equals(sb)) return sa.compareTo(sb);
+            return String.valueOf(a.get("name")).compareToIgnoreCase(String.valueOf(b.get("name")));
+        });
+    }
+
+    /** 给一个文件做一条条目：path（绝对，给预览端点用）、name、size、mtime、kind、shot。 */
+    private static Map<String, Object> fileInfo(Path file, Object baseForRel) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        String abs = file.toAbsolutePath().toString().replace('\\', '/');
+        m.put("path", abs);
+        m.put("name", file.getFileName().toString());
+        Path base = (baseForRel instanceof Path p) ? p : file.getParent();
+        String rel;
+        try { rel = base.relativize(file).toString().replace('\\', '/'); }
+        catch (Exception e) { rel = file.getFileName().toString(); }
+        m.put("rel", rel);
+        try { m.put("size", java.nio.file.Files.size(file)); }
+        catch (Exception e) { m.put("size", 0L); }
+        try {
+            java.nio.file.attribute.FileTime t = java.nio.file.Files.getLastModifiedTime(file);
+            m.put("mtime", t.toInstant().toString().replace("T", " ").substring(0, 19));
+        } catch (Exception e) { m.put("mtime", ""); }
+        m.put("kind", kindOf(file.getFileName().toString()));
+        String shot = shotId(file.getFileName().toString());
+        if (!shot.isEmpty()) m.put("shot", shot);
+        return m;
+    }
+
+    /** 按扩展名分类预览方式。 */
+    private static String kindOf(String filename) {
+        String ln = filename.toLowerCase();
+        if (ln.endsWith(".png") || ln.endsWith(".jpg") || ln.endsWith(".jpeg")) return "image";
+        if (ln.endsWith(".mp4") || ln.endsWith(".mov") || ln.endsWith(".webm")) return "video";
+        if (ln.endsWith(".mp3") || ln.endsWith(".wav") || ln.endsWith(".aac")) return "audio";
+        if (ln.endsWith(".json")) return "json";
+        if (ln.endsWith(".md")) return "markdown";
+        if (ln.endsWith(".srt") || ln.endsWith(".vtt")) return "subtitle";
+        if (ln.endsWith(".txt") || ln.endsWith(".log")) return "text";
+        return "other";
+    }
+
+    /** 从文件名抽 shot id（s01/s02…），用于排序。 */
+    private static String shotId(String name) {
+        int i = name.toLowerCase().indexOf("_s");
+        if (i < 0) return "zzz";
+        StringBuilder sb = new StringBuilder();
+        int j = i + 2;
+        while (j < name.length() && Character.isDigit(name.charAt(j))) {
+            sb.append(name.charAt(j));
+            j++;
+        }
+        return sb.length() == 0 ? "zzz" : "s" + sb;
     }
 
     private NovelDirectProject must(Long id) {

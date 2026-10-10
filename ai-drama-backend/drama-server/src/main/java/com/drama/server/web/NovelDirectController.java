@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
 import java.util.Map;
+import java.nio.file.Path;
 
 /**
  * 小说直通（2026-10-09）：粘贴小说章节 → LLM 编剧/分镜 → prodline 自校验 →
@@ -84,6 +85,22 @@ public class NovelDirectController {
         return service.detail(id);
     }
 
+    /** 该项目的全部产出资产，按环节分组（过程数据透明）。 */
+    @GetMapping("/{id}/artifacts")
+    public Map<String, Object> artifacts(@PathVariable Long id) {
+        CurrentUser.require();
+        return service.artifacts(id);
+    }
+
+    /** 重新扫盘 + upsert 落库（"刷新"按钮触发；首次打开会自动调一次）。 */
+    @PostMapping("/{id}/artifacts/scan")
+    public Map<String, Object> scanArtifacts(@PathVariable Long id) {
+        CurrentUser.require();
+        var records = service.scanAndPersistArtifacts(id);
+        // 扫完后返回最新视图（与 GET /artifacts 同结构）
+        return service.artifacts(id);
+    }
+
     @PostMapping("/{id}/confirm")
     public Map<String, Object> confirm(@PathVariable Long id) {
         CurrentUser.require();
@@ -134,5 +151,44 @@ public class NovelDirectController {
         } catch (Exception e) {
             throw new IllegalArgumentException("读取失败：" + e.getMessage());
         }
+    }
+
+    /**
+     * 文件预览（无固定 produces，按扩展名设 Content-Type）。
+     * 与 {@link #file} 同一白名单（projectsRoot），但 produces 不锁死 image/png，让视频/JSON/MD/TXT 能预览。
+     * 浏览器原生 inline：视频可内嵌播放、JSON/MD/文本直接渲染。
+     */
+    @GetMapping("/file-raw")
+    public org.springframework.http.ResponseEntity<byte[]> fileRaw(@RequestParam String path) {
+        try {
+            Path p = service.previewFile(path);
+            byte[] body = java.nio.file.Files.readAllBytes(p);
+            String ct = contentTypeFor(p.getFileName().toString());
+            return org.springframework.http.ResponseEntity.ok()
+                    .header("Content-Type", ct)
+                    .header("Content-Disposition", "inline; filename=\""
+                            + p.getFileName().toString().replace("\"", "_") + "\"")
+                    .body(body);
+        } catch (Exception e) {
+            throw new IllegalArgumentException("读取失败：" + e.getMessage());
+        }
+    }
+
+    /** 按扩展名给 Content-Type；未知类型 default octet-stream。 */
+    private static String contentTypeFor(String name) {
+        String ln = name.toLowerCase();
+        if (ln.endsWith(".png")) return "image/png";
+        if (ln.endsWith(".jpg") || ln.endsWith(".jpeg")) return "image/jpeg";
+        if (ln.endsWith(".mp4")) return "video/mp4";
+        if (ln.endsWith(".webm")) return "video/webm";
+        if (ln.endsWith(".mov")) return "video/quicktime";
+        if (ln.endsWith(".mp3")) return "audio/mpeg";
+        if (ln.endsWith(".wav")) return "audio/wav";
+        if (ln.endsWith(".aac")) return "audio/aac";
+        if (ln.endsWith(".srt") || ln.endsWith(".txt") || ln.endsWith(".log")) return "text/plain; charset=utf-8";
+        if (ln.endsWith(".vtt")) return "text/vtt; charset=utf-8";
+        if (ln.endsWith(".md")) return "text/markdown; charset=utf-8";
+        if (ln.endsWith(".json")) return "application/json; charset=utf-8";
+        return "application/octet-stream";
     }
 }
