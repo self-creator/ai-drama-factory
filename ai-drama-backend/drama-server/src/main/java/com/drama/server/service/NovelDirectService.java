@@ -398,9 +398,10 @@ public class NovelDirectService {
      * 用 AI 生成小说。
      * mode=full（默认）：直接输出完整短篇小说（1500~3000 字）。
      * mode=outline：输出大纲+人设+章纲，并标注总章数，为后续分章续写服务。
-     * 默认走本机 llama.cpp，不可达时回落云端硅基流动。生成完自动停本地 llama-server 释放显存。
+     * provider 为 local/cloud，请求级显式指定时严格按该提供方执行，不再自动回落。
+     * 生成完自动停本地 llama-server 释放显存。
      */
-    public Map<String, Object> generateNovel(String theme, String model, String mode) {
+    public Map<String, Object> generateNovel(String theme, String model, String mode, String provider) {
         String m = (mode == null || mode.isBlank()) ? "full" : mode.trim().toLowerCase();
         String system, user;
         if ("outline".equals(m)) {
@@ -419,23 +420,22 @@ public class NovelDirectService {
             user = (theme == null || theme.isBlank()) ? "题材自定，写一个有爽感的短剧小说。" : theme;
         }
 
-        String provider = llmProvider == null ? "local" : llmProvider.trim().toLowerCase();
+        String prov = (provider != null && !provider.isBlank()) ? provider.trim().toLowerCase()
+                : (llmProvider == null ? "local" : llmProvider.trim().toLowerCase());
         String raw;
         String usedProvider;
-        if (!"cloud".equals(provider) && (model == null || model.isBlank())) {
+        if ("cloud".equals(prov)) {
+            raw = completeCloudRaw(system, user, model);
+            usedProvider = "cloud";
+        } else {
             try {
                 raw = completeLocalRaw(system, user);
                 usedProvider = "local";
-            } catch (Exception e) {
-                System.out.println("[generateNovel] 本地千问不可用（" + e.getMessage() + "），回落云端硅基流动");
-                raw = completeCloudRaw(system, user, model);
-                usedProvider = "cloud";
+            } catch (java.io.IOException e) {
+                throw new IllegalStateException("本地千问不可用：" + e.getMessage() + "；如想走云端请选择「云端 Qwen2.5-72B」", e);
             } finally {
                 shutdownLocalLlm();
             }
-        } else {
-            raw = completeCloudRaw(system, user, model);
-            usedProvider = "cloud";
         }
 
         Map<String, Object> out = extractTitleAndNovel(raw, null);
@@ -450,7 +450,7 @@ public class NovelDirectService {
     }
 
     /** 按大纲续写下一章，保证人设/伏笔/角色名连续。 */
-    public Map<String, Object> continueChapter(Long libraryId, String model) {
+    public Map<String, Object> continueChapter(Long libraryId, String model, String provider) {
         com.drama.server.model.entity.NovelLibraryItem item = novelLibraryRepo.findById(libraryId)
                 .orElseThrow(() -> new IllegalArgumentException("小说不存在: " + libraryId));
         String outline = item.getOutline();
@@ -477,23 +477,22 @@ public class NovelDirectService {
 
         String system = "你是资深网络小说作者。严格按大纲和上一章末尾续写，保持人设、角色名、伏笔一致。只输出本章正文。";
 
-        String provider = llmProvider == null ? "local" : llmProvider.trim().toLowerCase();
+        String prov = (provider != null && !provider.isBlank()) ? provider.trim().toLowerCase()
+                : (llmProvider == null ? "local" : llmProvider.trim().toLowerCase());
         String raw;
         String usedProvider;
-        if (!"cloud".equals(provider) && (model == null || model.isBlank())) {
+        if ("cloud".equals(prov)) {
+            raw = completeCloudRaw(system, user.toString(), model);
+            usedProvider = "cloud";
+        } else {
             try {
                 raw = completeLocalRaw(system, user.toString());
                 usedProvider = "local";
-            } catch (Exception e) {
-                System.out.println("[continueChapter] 本地千问不可用（" + e.getMessage() + "），回落云端硅基流动");
-                raw = completeCloudRaw(system, user.toString(), model);
-                usedProvider = "cloud";
+            } catch (java.io.IOException e) {
+                throw new IllegalStateException("本地千问不可用：" + e.getMessage() + "；如想走云端请选择「云端 Qwen2.5-72B」", e);
             } finally {
                 shutdownLocalLlm();
             }
-        } else {
-            raw = completeCloudRaw(system, user.toString(), model);
-            usedProvider = "cloud";
         }
 
         Map<String, Object> parsed = extractTitleAndNovel(raw, "第 " + next + " 章");
@@ -834,8 +833,10 @@ public class NovelDirectService {
                 row.put("name", name);
                 row.put("anchor", anchor);
                 row.put("file", out.toString());
+                row.put("prompt", prompt);
                 row.put("ok", Files.size(out) > 0);
                 row.put("seed", seed);
+                row.put("source", "ai");
                 cardRows.add(row);
             }
 
@@ -850,8 +851,10 @@ public class NovelDirectService {
                 row.put("type", "scene");
                 row.put("name", scene);
                 row.put("file", out.toString());
+                row.put("prompt", prompt);
                 row.put("ok", Files.size(out) > 0);
                 row.put("seed", seed);
+                row.put("source", "ai");
                 sceneRows.add(row);
             }
 
@@ -1274,6 +1277,83 @@ public class NovelDirectService {
             return detail(id);
         } catch (java.io.IOException e) {
             throw new IllegalStateException("写文件失败：" + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * 对验收清单里的某张 AI 图不满意时，基于记录的提示词重新生成。
+     * 用户可在前端修改 prompt 后调用，prompt 为空则使用 asset 里保存的提示词。
+     */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> regenerateAsset(Long id, String targetFile, String prompt) {
+        NovelDirectProject p = must(id);
+        if (p.getStatus() != NovelDirectProject.Status.ASSETS_DONE) {
+            throw new IllegalStateException("当前状态（" + p.getStatus() + "）不允许重生成素材，仅素材验收阶段可操作");
+        }
+        Path root = Path.of(projectsRoot).toAbsolutePath().normalize();
+        Path target = Path.of(targetFile).toAbsolutePath().normalize();
+        if (!target.startsWith(root)) throw new IllegalArgumentException("越界路径，仅允许项目产物目录内的素材");
+        if (!Files.isRegularFile(target)) throw new IllegalArgumentException("只允许覆盖验收清单里已有的素材文件");
+
+        try {
+            ensureComfy();
+            String tpl = Files.readString(Path.of(projectsRoot, "_templates", "qwen_t2i_workflow.json"),
+                    StandardCharsets.UTF_8);
+
+            Map<String, Object> asset = Json.readObject(p.getAssetJson());
+            boolean isCharCard = false;
+            boolean found = false;
+            long seed = System.currentTimeMillis() % 100000000L;
+            for (String key : List.of("cards", "scenes")) {
+                List<Object> rows = asset.get(key) instanceof List<?> l ? new ArrayList<Object>(l) : new ArrayList<>();
+                for (Object o : rows) {
+                    if (!(o instanceof Map<?, ?>)) continue;
+                    Map<String, Object> m = (Map<String, Object>) o;
+                    if (!target.toString().equals(String.valueOf(m.get("file")))) continue;
+                    found = true;
+                    String effectivePrompt = (prompt != null && !prompt.isBlank()) ? prompt.trim()
+                            : String.valueOf(m.getOrDefault("prompt", ""));
+                    if (effectivePrompt.isBlank()) {
+                        throw new IllegalArgumentException("该素材没有记录提示词，且未提供新提示词");
+                    }
+                    m.put("prompt", effectivePrompt);
+                    m.put("seed", seed);
+                    m.put("source", "ai-regenerated");
+                    m.put("regeneratedAt", LocalDateTime.now().toString());
+                    genImage(tpl, effectivePrompt, seed, "nd_" + id + "_" + key.replace("s", "") + "_" + sanitize(String.valueOf(m.get("name"))), target);
+                    m.put("ok", Files.size(target) > 0);
+                    if ("cards".equals(key)) isCharCard = true;
+                }
+                asset.put(key, rows);
+            }
+            if (!found) throw new IllegalArgumentException("目标素材不在当前任务的验收清单里");
+
+            boolean allOk = true;
+            for (String key : List.of("cards", "scenes")) {
+                List<Object> rows = asset.get(key) instanceof List<?> l ? new ArrayList<Object>(l) : new ArrayList<>();
+                for (Object o : rows) {
+                    if (o instanceof Map<?, ?> m && !Boolean.TRUE.equals(m.get("ok"))) allOk = false;
+                }
+            }
+            asset.put("overall", allOk ? "PASS" : "FAIL");
+            asset.put("lastRegenerate", LocalDateTime.now() + " " + target.getFileName());
+            p.setAssetJson(Json.write(asset));
+            repo.save(p);
+
+            // 角色卡被重生成 → 同步刷 ComfyUI 参考图
+            if (isCharCard) {
+                Path refDir = Path.of(comfyInput, "ND" + id + "_refs");
+                if (Files.isDirectory(refDir)) {
+                    Files.copy(target, refDir.resolve(target.getFileName()),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+            log.info("[novel-direct] 素材重生成 id={} target={}", id, target);
+            return detail(id);
+        } catch (IllegalStateException | IllegalArgumentException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("素材重生成失败：" + e.getMessage(), e);
         }
     }
 

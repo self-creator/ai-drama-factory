@@ -34,7 +34,7 @@ public class NovelDirectController {
     }
 
     /** AI 直出小说：theme 可空（模型自定题材），model 可空（默认千问），mode=full/outline，同步返回 {title, novel, mode}。 */
-    public record GenNovelBody(String theme, String model, String mode) {
+    public record GenNovelBody(String theme, String model, String mode, String provider) {
     }
 
     @PostMapping("/generate-novel")
@@ -43,7 +43,8 @@ public class NovelDirectController {
         String theme = body == null ? null : body.theme();
         String model = body == null ? null : body.model();
         String mode = body == null ? null : body.mode();
-        return service.generateNovel(theme, model, mode);
+        String provider = body == null ? null : body.provider();
+        return service.generateNovel(theme, model, mode, provider);
     }
 
     /** 用户确认编剧（触发第二段分镜拆分）。 */
@@ -100,6 +101,19 @@ public class NovelDirectController {
                                       @org.springframework.web.bind.annotation.RequestParam("target") String target) throws java.io.IOException {
         CurrentUser.require();
         return service.uploadAsset(id, target, file.getBytes(), file.getOriginalFilename());
+    }
+
+    public record RegenerateBody(String target, String prompt) {
+    }
+
+    /** 二道门：对某张素材按提示词重新生成（target=验收清单里的 file 路径，prompt 为空则使用记录的提示词）。 */
+    @PostMapping("/{id}/regenerate-asset")
+    public Map<String, Object> regenerateAsset(@PathVariable Long id, @RequestBody RegenerateBody body) {
+        CurrentUser.require();
+        if (body == null || body.target() == null || body.target().isBlank()) {
+            throw new IllegalArgumentException("target 素材路径不能为空");
+        }
+        return service.regenerateAsset(id, body.target(), body.prompt());
     }
 
     /** 素材图片预览（projectsRoot 白名单内；<img> 标签带不了 Bearer，不走 require，白名单在 service 层）。 */

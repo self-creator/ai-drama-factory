@@ -37,7 +37,7 @@ public class NovelLibraryController {
     public record SaveBody(String title, String content, String theme, String provider) {
     }
 
-    public record ContinueBody(String model) {
+    public record ContinueBody(String model, String provider) {
     }
 
     /** 列表（新→旧，分页）：不含正文，带摘要省流量。 */
@@ -96,7 +96,8 @@ public class NovelLibraryController {
     public Map<String, Object> continueChapter(@PathVariable Long id, @RequestBody(required = false) ContinueBody body) {
         CurrentUser.require();
         String model = body == null ? null : body.model();
-        return novelService.continueChapter(id, model);
+        String provider = body == null ? null : body.provider();
+        return novelService.continueChapter(id, model, provider);
     }
 
     /** 手动保存（用户粘贴/改稿后自行入库）。 */

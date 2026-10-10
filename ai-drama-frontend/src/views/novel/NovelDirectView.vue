@@ -202,19 +202,28 @@
               <span class="hint ml8">逐张核对：角色定妆卡 / 场景图（ComfyUI Qwen-Image）</span>
             </div>
             <el-row :gutter="12" class="mb8">
-              <el-col v-for="a in allAssets" :key="a.file" :span="4">
+              <el-col v-for="a in allAssets" :key="a.file" :span="8" :lg="6">
                 <el-card shadow="hover" body-style="padding:6px">
-                  <el-image :src="assetSrc(a.file)" fit="cover" style="width:100%;height:150px"
+                  <el-image :src="assetSrc(a.file)" fit="cover" style="width:100%;height:160px"
                     :preview-src-list="[assetSrc(a.file)]" preview-teleported />
                   <div class="asset-name">
                     <el-tag size="small" :type="a.type === 'char' ? 'primary' : 'warning'">{{ a.type === 'char' ? '角色' : '场景' }}</el-tag>
                     {{ a.name }}
                     <el-tag v-if="a.source === 'user-upload'" size="small" type="success">已替换</el-tag>
+                    <el-tag v-else-if="a.source === 'ai-regenerated'" size="small" type="warning">已重生成</el-tag>
                   </div>
-                  <el-upload :show-file-list="false" accept="image/png,image/jpeg"
-                    :before-upload="(f) => onUploadAsset(a, f) || false">
-                    <el-button size="small" text type="primary" :loading="uploadingFile === a.file">不满意？上传替换</el-button>
-                  </el-upload>
+                  <el-input v-model="assetPromptEdits[a.file]" type="textarea" :rows="2" size="small" class="mb4"
+                    placeholder="提示词（可修改后点「重生成」）" />
+                  <div class="asset-actions">
+                    <el-button size="small" text type="primary" :loading="regeneratingFile === a.file"
+                      @click="onRegenerateAsset(a)">
+                      按提示词重生成
+                    </el-button>
+                    <el-upload :show-file-list="false" accept="image/png,image/jpeg"
+                      :before-upload="(f) => onUploadAsset(a, f) || false">
+                      <el-button size="small" text type="success" :loading="uploadingFile === a.file">上传替换</el-button>
+                    </el-upload>
+                  </div>
                 </el-card>
               </el-col>
             </el-row>
@@ -295,7 +304,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { novelDirectApi } from '@/api/novelDirect'
 import PageHeader from '@/components/PageHeader.vue'
 import { ElMessage } from 'element-plus'
@@ -334,8 +343,10 @@ const pagedShots = computed(() => shots.value.slice((page.value - 1) * pageSize,
 const checkTagType = computed(() => (detail.value?.checkOverall === 'PASS' ? 'success' : 'danger'))
 const events = computed(() => detail.value?.events?.events || [])
 
+const assetRefreshKey = ref(0)
+
 function assetSrc(f) {
-  return '/api/novel-direct/file?path=' + encodeURIComponent(f)
+  return '/api/novel-direct/file?path=' + encodeURIComponent(f) + '&_r=' + assetRefreshKey.value
 }
 
 // ── 页签一：AI 生成小说 ────────────────────────────────────
@@ -352,7 +363,7 @@ async function onGenNovel() {
   usingLocal.value = novelProvider.value === 'local'
   try {
     const model = novelProvider.value === 'cloud' ? 'Qwen/Qwen2.5-72B-Instruct' : ''
-    const r = await novelDirectApi.generateNovel(novelTheme.value, model, novelMode.value)
+    const r = await novelDirectApi.generateNovel(novelTheme.value, model, novelMode.value, novelProvider.value)
     genResult.value = {
       title: r.title, novel: r.novel, provider: r.provider, libraryId: r.libraryId,
       mode: r.mode, plannedChapters: r.plannedChapters, chapterCount: r.chapterCount || 0, chapters: []
@@ -380,7 +391,7 @@ async function onContinueResult() {
 
 async function doContinue(libraryId) {
   const model = novelProvider.value === 'cloud' ? 'Qwen/Qwen2.5-72B-Instruct' : ''
-  return await novelDirectApi.continueChapter(libraryId, model)
+  return await novelDirectApi.continueChapter(libraryId, model, novelProvider.value)
 }
 
 /** 生成结果 → 编剧页签（衔接）。 */
@@ -587,16 +598,40 @@ async function onProduce() {
 }
 
 const uploadingFile = ref('')
+const regeneratingFile = ref('')
+const assetPromptEdits = ref({})
+
+function syncAssetPrompts() {
+  for (const a of allAssets.value) {
+    if (assetPromptEdits.value[a.file] === undefined) {
+      assetPromptEdits.value[a.file] = a.prompt || ''
+    }
+  }
+}
 
 function onUploadAsset(asset, file) {
   uploadingFile.value = asset.file
   novelDirectApi.upload(task.value.id || detail.value.id, asset.file, file)
     .then((d) => {
       detail.value = d; task.value = d
+      assetRefreshKey.value++
       ElMessage.success('已替换：' + asset.name + '（原图留了 .bak 备份）')
     })
     .finally(() => { uploadingFile.value = '' })
   return false
+}
+
+async function onRegenerateAsset(asset) {
+  regeneratingFile.value = asset.file
+  try {
+    const prompt = assetPromptEdits.value[asset.file] || ''
+    const d = await novelDirectApi.regenerateAsset(task.value.id || detail.value.id, asset.file, prompt)
+    detail.value = d; task.value = d
+    assetRefreshKey.value++
+    ElMessage.success('已重生成：' + asset.name + '（原图留了 .bak 备份）')
+  } finally {
+    regeneratingFile.value = ''
+  }
 }
 
 async function openHistory(row) {
@@ -616,6 +651,8 @@ function shotRowClass({ row }) {
   const ev = row.events || []
   return ev.length === 0 ? 'shot-no-events' : ''
 }
+
+watch(() => detail.value?.assets, () => syncAssetPrompts(), { deep: true })
 
 /** 自校验未通过时：从 SCREENPLAY_DONE 重新跑分镜（保留已确认的编剧产物）。 */
 async function onRetryStoryboard() {
@@ -645,6 +682,8 @@ onBeforeUnmount(() => stopTimer())
 .hint { color: var(--el-text-color-secondary); font-size: 12px; }
 .check-line { line-height: 1.9; }
 .asset-name { font-size: 12px; margin-top: 4px; display: flex; align-items: center; gap: 4px; }
+.asset-actions { display: flex; justify-content: space-between; align-items: center; margin-top: 4px; }
+.mb4 { margin-bottom: 4px; }
 .gen-input-row { display: flex; gap: 8px; flex-wrap: wrap; }
 .gen-input-row .el-input { flex: 1; min-width: 260px; }
 .novel-view { white-space: pre-wrap; line-height: 1.8; max-height: 60vh; overflow: auto; }
