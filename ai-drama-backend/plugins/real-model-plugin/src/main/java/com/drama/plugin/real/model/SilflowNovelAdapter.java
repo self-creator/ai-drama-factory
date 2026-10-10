@@ -118,7 +118,8 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
                 {"chars":{"角色名":"外貌/年龄/服装锚点描述（40字内，供角色定妆图，一次定死全剧复用）"},
                  "scenes":["场景ID如 雪镇街口"],
                  "shots":[
-                  {"id":1,"shot_id":"zd-01","visual":"画面描述（含景别/机位/光线/角色动作表情，80字内）",
+                  {"id":1,"shot_id":"zd-01","visual":"画面描述（含景别/机位角度/光线/角色动作表情 + 运镜段，90字内）",
+                   "cam":{"move":"dolly in|pan left|crane up|static 等，一种","speed":"slow|steady|fast","framing":"移动中保持谁/什么在画面可读处"},
                    "visualBasis":"原著依据（原文短语或'合理扩写'）","characters":["出场角色名"],
                    "lines":["该镜台词，逐字照原文或忠实改编"],"frames":72,"events":["ev01"]}]}
                 硬约束（门禁逐条验收，违一条即废）：
@@ -129,6 +130,16 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
                 5. 无台词反应镜：lines 用空数组，visual 写明动作与动作声（如憋笑、惊呼）。
                 6. shot_id 格式 zd-两位序号，与 id 一一对应；全篇 12~40 镜，节奏紧凑。
                 7. 开场 3 镜内必须立住钩子；每镜都有明确的戏剧职责。
+                运镜硬约束（cam 字段与 visual 里的运镜段必须一致，违一条即废）：
+                8. **一镜一主运镜**：cam.move 只填一种运动（static 也算一种）；禁止同时填两个方向矛盾的运动
+                   （如 dolly in 与 dolly out、pan left 与 pan right 出现在同一镜）。
+                9. 速度匹配时长：frames≤72（≤3秒）只允许 static/slow 简单运动；复杂运动（crane/orbit/whip pan）
+                   只给 frames≥120 的长镜；情绪静场（对峙/对白）优先 static + 演员表演，不要为动而动。
+                10. cam.framing 必须写明运动中保持可读的主体（如"推近中始终锁定林婉的眼睛"），
+                    镜头是为剧情服务的：谁说话就切给谁，谁承受情绪就切给谁反应；内心旁白镜人物闭嘴。
+                11. 对话正反打：同一场景连续对话镜，visual 必须交替给出双方朝向（A 左脸对右/B 右脸对左），
+                    保持轴线一致；不得连续两镜用同角度同景别拍同一人（跳切感）。
+                12. 景别节奏：钩子镜必须是大特写或大全景之一；全篇禁止连续 3 镜同景别；每 5 镜内至少一次景别变化。
                 """ + (platformReview ? PLATFORM_REVIEW_STORYBOARD : "");
         String sbUser = (title.isEmpty() ? "" : "作品：" + title + "\n")
                 + "事件图谱（已确认，events 必须从这里引用）：\n" + Json.write(evRoot) + "\n\n小说正文：\n" + truncate(novelText, 12000);

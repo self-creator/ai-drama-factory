@@ -17,6 +17,7 @@ version: 0.1.0
 | accept·台词门 | `accept-asr.md` | 台词相似度 FAIL、重跑验收前 |
 | accept·口型门 | `accept-lipsync.md` | offset 超限 / 脸帧占比不足、重出镜头前 |
 | gen·H3 出片 | `gen-h3.md` | 批量重出、调模板/参考图/prompt 注入前 |
+| gen·运镜语言 | `gen-cam.md` | 分镜运镜 FAIL/WARN、调 sbSystem 运镜约束、评估是否上视觉轴线机判前 |
 | qc·逐帧监测 | `qc-frames.md` | 黑帧/静帧/冻结 FAIL 时 |
 | upscale/srcheck | `upscale.md` | 空放大 FAIL、闪烁、超分参数调整前 |
 
