@@ -1,7 +1,7 @@
 ---
 name: prodline-directing-node-skills
 description: "出片链节点经验库：novel-adapt / drama-episode / drama-episode-refs-full 等标准流共用。每个文件对应一个节点/门禁，只沉淀可机判的结构化失败模式与修法映射（量化指标 + 处置动作），带置信度分级（单例观察 / 规律）。触发时机：某节点 FAIL 需要人工/agent 介入处理前，先读该节点对应文件；纯机判全 PASS 不读（零开销）。禁止一次性全量加载。"
-version: 0.1.0
+version: 0.2.0
 ---
 
 # 出片链节点经验库（directing）
@@ -18,6 +18,10 @@ version: 0.1.0
 | accept·口型门 | `accept-lipsync.md` | offset 超限 / 脸帧占比不足、重出镜头前 |
 | gen·H3 出片 | `gen-h3.md` | 批量重出、调模板/参考图/prompt 注入前 |
 | gen·运镜语言 | `gen-cam.md` | 分镜运镜 FAIL/WARN、调 sbSystem 运镜约束、评估是否上视觉轴线机判前 |
+| gen·人物形象层 | `gen-char.md` | 锚点负面词/代词 FAIL、脸漂、调 chars 锚点语义前 |
+| gen·动作层 | `gen-motion.md` | 弱情绪词/台词镜漂脸/beats 失配 FAIL、调动作约束前 |
+| gen·场景层 | `gen-scene.md` | scene 引用 FAIL、空间漂移、调 sceneSpec 前后 |
+| gen·相对位置层 | `gen-block.md` | 朝向跳变/出入画/定场 WARN、调 blocking 约束、评估轴线机判前 |
 | qc·逐帧监测 | `qc-frames.md` | 黑帧/静帧/冻结 FAIL 时 |
 | upscale/srcheck | `upscale.md` | 空放大 FAIL、闪烁、超分参数调整前 |
 
@@ -41,3 +45,19 @@ version: 0.1.0
 | 口型 offset/LSE-C/D/脸帧 | `_accept_tmp/lip_*.json` |
 | 黑帧/冻结 | `_delivery/qc.json` |
 | 空放大 PSNR/规格 | srcheck 阶段输出 |
+| 分镜语言六层（运镜/人物/动作/场景/blocking） | `shotlang_check.py --json` 与 `--digest` |
+
+## 分镜层闭环（2026-10-11 四层武装后的完整回路）
+
+```
+sbSystem 约束（Java 常量，分 6 层：1~12 通用+运镜 / 13~14 人物 / 15~17 动作
+              / 18~19 场景 / 20~22 blocking）
+   ↓ LLM 产 storyboard（cam/sceneSpec/blocking/beats 字段）
+shotlang_check.py 门禁（A~F 运镜 / G 人物 / I 动作 / H 场景 / K blocking，纯文本机判零烧卡）
+   ↓ FAIL/WARN
+--digest 按层聚合 → 人工过目 → 粘进 gen-cam/char/motion/scene/block.md（[单例]）
+   ↓ 同类 ≥2 次升级 [规律]，≥3 次归并
+规律级经验回注 sbSystem 常量 → 下一部工单自动生效（真闭环）
+```
+
+经验文件的"方法论"段 = 已回注的规律级经验（勿删）；"经验条目"段 = digest 进料区。

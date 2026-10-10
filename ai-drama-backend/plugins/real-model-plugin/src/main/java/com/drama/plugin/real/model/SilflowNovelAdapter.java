@@ -115,11 +115,15 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
 
         String sbSystem = """
                 你是短剧分镜师。请严格按 JSON 输出，不要任何解释：
-                {"chars":{"角色名":"外貌/年龄/服装锚点描述（40字内，供角色定妆图，一次定死全剧复用）"},
+                {"chars":{"角色名":"不可变锚定段：年龄段+脸型+发型发色+体型+标志服装（40字内，供角色定妆图，一次定死全剧复用；禁止表情/姿势等状态词）"},
                  "scenes":["场景ID如 雪镇街口"],
+                 "sceneSpec":{"雪镇街口":{"location":"精确地点（如 北方小镇青石街东段）","timeOfDay":"具体时段（黄昏后/凌晨）","light":"光源方向与色温（西侧低角度橙光）","anchors":["3件可见环境实物：拴马桩/幌子/雪堆"],"weather":"天气"}},
                  "shots":[
-                  {"id":1,"shot_id":"zd-01","visual":"画面描述（含景别/机位角度/光线/角色动作表情 + 运镜段，90字内）",
+                  {"id":1,"shot_id":"zd-01","scene":"雪镇街口",
+                   "visual":"画面描述：景别/机位角度/光线 + 指名角色的可拍动作（含物理后果）+ 改变后的终态 + 运镜段，110字内",
                    "cam":{"move":"dolly in|pan left|crane up|static 等，一种","speed":"slow|steady|fast","framing":"移动中保持谁/什么在画面可读处"},
+                   "blocking":{"who":["苏青:床沿坐,朝画左","林婉:跪地毯,朝画右"],"landmark":"床-地毯（主导接触线=轴线）"},
+                   "beats":["0-1s:…","1-3s:…"],
                    "visualBasis":"原著依据（原文短语或'合理扩写'）","characters":["出场角色名"],
                    "lines":["该镜台词，逐字照原文或忠实改编"],"frames":72,"events":["ev01"]}]}
                 硬约束（门禁逐条验收，违一条即废）：
@@ -140,6 +144,26 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
                 11. 对话正反打：同一场景连续对话镜，visual 必须交替给出双方朝向（A 左脸对右/B 右脸对左），
                     保持轴线一致；不得连续两镜用同角度同景别拍同一人（跳切感）。
                 12. 景别节奏：钩子镜必须是大特写或大全景之一；全篇禁止连续 3 镜同景别；每 5 镜内至少一次景别变化。
+                人物形象层硬约束（违一条即废）：
+                13. chars 锚定段只写不可变身份（年龄/脸型/发型发色/体型/标志服装），禁止写状态（表情/姿势/位置）
+                    与负面词——"没有胡子的"这类 no-X 会把胡子画进画面；要删某物就删掉引入它的那句话。
+                14. **指名禁代词**：visual 里角色一律指名道姓，禁止"他/她"作主语（模型会认错人、换脸）。
+                动作层硬约束（违一条即废）：
+                15. 情绪词→可拍动作：禁止"她很紧张"这类不可拍的情绪形容，写成可见的身体动作
+                    （吸气、攥紧杯子、移开视线）；每个动作有身体部位与作用对象。
+                16. 三拍结构：每镜 visual 按「铺垫→动作→改变后的终态」组织——一镜必须让画面状态发生
+                    一次可见改变，没有改变的镜头就是白拍。
+                17. 物理后果：写因带果——一个因带 1~2 个可见果（"门被摔上→墙上照片震歪、烛焰压弯"）；
+                    **台词镜（lines 非空）cam.move 必须 static 锁机位**（说话时多动作必漂脸，口型门会拦）。
+                场景层硬约束（违一条即废）：
+                18. sceneSpec 覆盖 scenes 全部场景 ID，字段齐全；同场景的 location/light/anchors 全篇不换
+                    （空间不漂移）；shot.scene 必须引用 sceneSpec 里存在的场景 ID。
+                19. visual 引用场景锚点实物时用 sceneSpec.anchors 里的原词（如"幌子"不写成"旗子"）。
+                人物相对位置层硬约束（违一条即废）：
+                20. 每镜给 blocking：who 列出全部出场角色的「位置,朝画左/朝画右」，landmark 写主导接触线
+                    （对峙二人/人与目标物/移动路径——即轴线）；正反打沿 landmark 两侧交替，不得同侧连拍。
+                21. 出入画连续：某镜角色"出画右"，下一镜必须仍从右侧入画（否则读作反向）；转向必须先给转身镜。
+                22. **每场景首镜必须定场**：大全景或空镜，visual 交代谁站哪、道具在哪、光从哪来（1 秒认片场）。
                 """ + (platformReview ? PLATFORM_REVIEW_STORYBOARD : "");
         String sbUser = (title.isEmpty() ? "" : "作品：" + title + "\n")
                 + "事件图谱（已确认，events 必须从这里引用）：\n" + Json.write(evRoot) + "\n\n小说正文：\n" + truncate(novelText, 12000);
@@ -164,6 +188,9 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
         storyboardOut.put("novel", novel);
         storyboardOut.put("chars", orEmptyMap(sbRoot.get("chars")));
         storyboardOut.put("scenes", sbRoot.get("scenes") instanceof List<?> s ? s : List.of());
+        if (sbRoot.get("sceneSpec") instanceof Map<?, ?> ss && !ss.isEmpty()) {
+            storyboardOut.put("sceneSpec", ss); // 场景层：对象表（下游场景图 prompt 消费；缺省不写键=旧格式）
+        }
         storyboardOut.put("shots", shotList);
 
         Map<String, Object> payload = new LinkedHashMap<>();

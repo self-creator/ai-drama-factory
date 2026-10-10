@@ -414,6 +414,11 @@ public class NovelDirectService {
         throw new IllegalStateException("适配产出缺少 events/storyboard 对象");
     }
 
+    /** null 安全转字符串（空串兜底）。 */
+    private static String nz(Object v) {
+        return v == null ? "" : String.valueOf(v).trim();
+    }
+
     private static String truncate(String s, int max) {
         if (s == null) return "";
         return s.length() <= max ? s : s.substring(0, max) + "…";
@@ -911,11 +916,31 @@ public class NovelDirectService {
                 cardRows.add(row);
             }
 
-            // ── ④ 逐场景出场景图 ──────────────────────────────────────
+            // ── ④ 逐场景出场景图（sceneSpec 有细节时用之，空间锚点不漂）──
+            Map<String, Object> sceneSpec = asMap(storyboard.get("sceneSpec"));
             List<Map<String, Object>> sceneRows = new ArrayList<>();
             for (Object s : scenes) {
                 String scene = String.valueOf(s);
-                String prompt = "电影质感空镜场景图：" + scene + "。无人物，氛围与光线明确，写实风格，短剧场景概念图";
+                String detail = scene;
+                Object spec = sceneSpec.get(scene);
+                if (spec instanceof Map<?, ?> sm) {
+                    StringBuilder b = new StringBuilder();
+                    String loc = nz(sm.get("location")), tod = nz(sm.get("timeOfDay")),
+                            light = nz(sm.get("light")), weather = nz(sm.get("weather"));
+                    if (!loc.isEmpty()) b.append(loc); else b.append(scene);
+                    if (!tod.isEmpty()) b.append("，").append(tod);
+                    if (!light.isEmpty()) b.append("，光源：").append(light);
+                    if (!weather.isEmpty()) b.append("，").append(weather);
+                    if (sm.get("anchors") instanceof List<?> al && !al.isEmpty()) {
+                        b.append("，画面包含环境实物：");
+                        for (int i = 0; i < al.size(); i++) {
+                            if (i > 0) b.append("、");
+                            b.append(al.get(i));
+                        }
+                    }
+                    detail = b.toString();
+                }
+                String prompt = "电影质感空镜场景图：" + detail + "。无人物，氛围与光线明确，写实风格，短剧场景概念图";
                 Path out = sceneLib.resolve("场景_" + sanitize(scene) + ".png");
                 genImage(tpl, prompt, seed += 6271, "nd_" + id + "_scene_" + sanitize(scene), out);
                 Map<String, Object> row = new LinkedHashMap<>();

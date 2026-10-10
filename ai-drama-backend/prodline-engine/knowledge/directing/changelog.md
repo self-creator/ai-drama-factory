@@ -16,3 +16,18 @@
   门禁（A~F 六类判据，真实分镜 WARN 正确、坏输入 5 FAIL 有牙）· gen-cam.md 经验库。
 - 置信度标注：四段式=多仓库共识[规律]；速度-时长匹配=本仓库推导[规律]；
   轴线视觉机判=否决路线（决策记录在案）；禁忌之夏零运镜=[单例]待对比验证。
+
+## 2026-10-11（下午） · 四层全量武装 v0.2.0
+- 用户拍板"全都做，最好都能自我进化"。四层（人物/动作/场景/blocking）与运镜同构组装：
+  sbSystem 约束 13~22 条 + sceneSpec/blocking/beats 字段 + shotlang 门禁 G/H/I/K 判据
+  + 4 个新经验文件（gen-char/motion/scene/block.md）。
+- **chars 锚点保持字符串**（NovelDirectService.runAssets 直接拿值拼定妆卡 prompt，
+  改对象结构会打碎定妆链路）——人物层语义收紧（只写不可变锚定+禁状态词禁 no-X），
+  状态段归 visual。
+- **sceneSpec 并行对象表**（scenes ID 列表保持兼容）：runAssets 场景图 prompt 升级为
+  location+时段+光源+天气+anchors 拼装。
+- **--digest 进料口**：门禁输出按层聚合为可直接粘贴进 gen-*.md 的 [单例] 候选条目——
+  经验沉淀从"人工观察"降为"跑一次门禁复制粘贴"。
+- 门禁三路验证：禁忌之夏旧分镜 WARN 6 条不误伤（抓出 2 处从句代词）；坏输入注入
+  4 FAIL 精准命中（K2/B/H2）；新格式好输入 0 FAIL（连测试句里的"她摔门而去"都被
+  G2 抓住）。
