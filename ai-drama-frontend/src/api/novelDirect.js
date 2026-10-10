@@ -6,7 +6,7 @@ export const novelDirectApi = {
   generateNovel: (theme, model) => http.post('/novel-direct/generate-novel', { theme, model }, { timeout: 5400000 }),
   screenplayConfirm: (id) => http.post(`/novel-direct/${id}/screenplay-confirm`),
   detail: (id) => http.get(`/novel-direct/${id}`),
-  list: () => http.get('/novel-direct'),
+  list: (page = 1, size = 20) => http.get('/novel-direct', { params: { page, size } }),
   confirm: (id) => http.post(`/novel-direct/${id}/confirm`),
   generateAssets: (id) => http.post(`/novel-direct/${id}/generate-assets`),
   produce: (id) => http.post(`/novel-direct/${id}/produce`),

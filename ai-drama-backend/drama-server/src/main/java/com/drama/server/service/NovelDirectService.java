@@ -143,13 +143,17 @@ public class NovelDirectService {
         }
     }
 
-    /** 用户确认编剧（第二道确认门的前置）：触发分镜拆分。 */
+    /** 用户确认编剧（第二道确认门的前置）：触发分镜拆分；DONE 但自校验失败时允许重跑分镜。 */
     public Map<String, Object> screenplayConfirm(Long id) {
         NovelDirectProject p = must(id);
-        if (p.getStatus() != NovelDirectProject.Status.SCREENPLAY_DONE) {
+        if (p.getStatus() != NovelDirectProject.Status.SCREENPLAY_DONE
+                && p.getStatus() != NovelDirectProject.Status.DONE) {
             throw new IllegalStateException("编剧未完成或已确认（status=" + p.getStatus() + "）");
         }
         p.setStatus(NovelDirectProject.Status.STORYBOARD_RUNNING);
+        p.setCheckOverall(null);
+        p.setCheckJson(null);
+        p.setErrorMsg(null);
         repo.save(p);
         worker.submit(() -> runStoryboard(id));
         return Map.of("id", id, "status", "STORYBOARD_RUNNING");
@@ -309,9 +313,18 @@ public class NovelDirectService {
         return view;
     }
 
-    public List<Map<String, Object>> list() {
-        List<Map<String, Object>> out = new ArrayList<>();
-        for (NovelDirectProject p : repo.findAll()) {
+    /** 任务列表：按创建时间倒序，支持分页（page/size）。 */
+    public Map<String, Object> list(int page, int size) {
+        if (page < 1) page = 1;
+        if (size < 1) size = 20;
+        if (size > 100) size = 100;
+        List<NovelDirectProject> all = repo.findAll();
+        all.sort((a, b) -> b.getCreatedAt().compareTo(a.getCreatedAt()));
+        long total = all.size();
+        int from = (page - 1) * size;
+        int to = Math.min(from + size, all.size());
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (NovelDirectProject p : all.subList(from, to)) {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("id", p.getId());
             m.put("title", p.getTitle());
@@ -319,8 +332,14 @@ public class NovelDirectService {
             m.put("checkOverall", p.getCheckOverall());
             m.put("summary", p.getSummary());
             m.put("createdAt", String.valueOf(p.getCreatedAt()));
-            out.add(m);
+            items.add(m);
         }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("items", items);
+        out.put("total", total);
+        out.put("page", page);
+        out.put("size", size);
+        out.put("pages", (total + size - 1) / size);
         return out;
     }
 

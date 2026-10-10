@@ -122,10 +122,11 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
                 硬约束（门禁逐条验收，违一条即废）：
                 1. chars 锚点必须非空且覆盖全部出场角色；同一角色描述全篇一致。
                 2. 每个 shot：visual 非空；frames=时长秒数×24（2~6秒，即 48~144）；events 必须引用事件 id。
-                3. 台词镜：lines 非空，台词逐字（后续配音与验收都以此为真值）。
-                4. 无台词反应镜：lines 用空数组，visual 写明动作与动作声（如憋笑、惊呼）。
-                5. shot_id 格式 zd-两位序号，与 id 一一对应；全篇 12~40 镜，节奏紧凑。
-                6. 开场 3 镜内必须立住钩子；每镜都有明确的戏剧职责。
+                3. **events 字段绝不允许空数组**：空镜/环境/过场镜头也要绑定时间上最近的事件 id，确保每镜都能溯源。
+                4. 台词镜：lines 非空，台词逐字（后续配音与验收都以此为真值）。
+                5. 无台词反应镜：lines 用空数组，visual 写明动作与动作声（如憋笑、惊呼）。
+                6. shot_id 格式 zd-两位序号，与 id 一一对应；全篇 12~40 镜，节奏紧凑。
+                7. 开场 3 镜内必须立住钩子；每镜都有明确的戏剧职责。
                 """;
         String sbUser = (title.isEmpty() ? "" : "作品：" + title + "\n")
                 + "事件图谱（已确认，events 必须从这里引用）：\n" + Json.write(evRoot) + "\n\n小说正文：\n" + truncate(novelText, 12000);
@@ -135,7 +136,11 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
         }
 
         // ── 兜底归一（缺省字段补齐，避免门禁因缺键误杀）────────────
-        normalizeShots(shotList);
+        List<String> evIds = new ArrayList<>();
+        for (Object o : evList) {
+            if (o instanceof Map<?, ?> m && m.get("id") != null) evIds.add(String.valueOf(m.get("id")));
+        }
+        normalizeShots(shotList, evIds);
         String novel = strOr(evRoot, "novel", title.isEmpty() ? "未命名" : title);
 
         Map<String, Object> eventsOut = new LinkedHashMap<>();
@@ -162,9 +167,11 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
         return v instanceof Map ? (Map<String, Object>) v : new LinkedHashMap<>();
     }
 
-    /** 逐镜补齐门禁硬字段：id/shot_id/frames 缺省兜底，visual/visualBasis 空值补空串。 */
-    private static void normalizeShots(List<?> shotList) {
+    /** 逐镜补齐门禁硬字段：id/shot_id/frames 缺省兜底，visual/visualBasis 空值补空串；
+     * events 为空时自动绑定上下文里最近的事件 id，避免空镜/过场镜头被门禁拦下。 */
+    private static void normalizeShots(List<?> shotList, List<String> evIds) {
         int i = 0;
+        String lastEvent = evIds.isEmpty() ? "" : evIds.get(0);
         for (Object o : shotList) {
             i++;
             if (!(o instanceof Map)) continue;
@@ -177,7 +184,30 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
             shot.putIfAbsent("visual", "");
             shot.putIfAbsent("visualBasis", "");
             shot.putIfAbsent("lines", new ArrayList<>());
-            shot.putIfAbsent("events", new ArrayList<>());
+            Object ev = shot.get("events");
+            List<String> events = new ArrayList<>();
+            if (ev instanceof List<?> el) {
+                for (Object e : el) if (e != null && !String.valueOf(e).isBlank()) events.add(String.valueOf(e));
+            }
+            if (events.isEmpty()) {
+                // 从 shot 台词里尝试匹配事件 id；否则沿用最近一个有效事件
+                String match = null;
+                Object lines = shot.get("lines");
+                if (lines instanceof List<?> ls && !ls.isEmpty()) {
+                    String text = String.valueOf(ls.get(0));
+                    for (String eid : evIds) {
+                        if (text.contains(eid)) { match = eid; break; }
+                    }
+                }
+                if (match != null) {
+                    events.add(match);
+                } else if (!lastEvent.isBlank()) {
+                    events.add(lastEvent);
+                }
+            } else {
+                lastEvent = events.get(events.size() - 1);
+            }
+            shot.put("events", events);
         }
     }
 

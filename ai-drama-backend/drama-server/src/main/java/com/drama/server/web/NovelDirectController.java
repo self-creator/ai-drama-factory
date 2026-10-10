@@ -58,9 +58,10 @@ public class NovelDirectController {
     }
 
     @GetMapping
-    public List<Map<String, Object>> list() {
+    public Map<String, Object> list(@RequestParam(defaultValue = "1") int page,
+                                    @RequestParam(defaultValue = "20") int size) {
         CurrentUser.require();
-        return service.list();
+        return service.list(page, size);
     }
 
     @GetMapping("/{id}")

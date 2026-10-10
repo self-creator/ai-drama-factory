@@ -125,14 +125,18 @@
                 {{ detail.check.eventsStatus || '—' }}</el-tag>
               <span v-if="detail.check.events" class="hint ml8">{{ detail.check.events.events }} 个事件</span>
             </div>
-            <el-alert v-if="detail.check.storyboard && detail.check.storyboard.errors" type="error" :closable="false" class="mb8"
+            <el-alert v-if="detail.check.storyboard && detail.check.storyboard.errors && detail.check.storyboard.errors.length" type="error" :closable="false" class="mb8"
               :title="`分镜未过门禁（${detail.check.storyboard.errors.length} 项）`">
               <div v-for="(e, i) in detail.check.storyboard.errors" :key="i">· {{ e }}</div>
+            </el-alert>
+            <el-alert v-if="detail.check.events && detail.check.events.errors && detail.check.events.errors.length" type="error" :closable="false" class="mb8"
+              :title="`事件图谱未过门禁（${detail.check.events.errors.length} 项）`">
+              <div v-for="(e, i) in detail.check.events.errors" :key="i">· {{ e }}</div>
             </el-alert>
             <el-alert v-if="detail.errorMsg" type="error" :closable="false" :title="detail.errorMsg" class="mb8" />
           </template>
 
-          <el-table v-if="shots.length" :data="pagedShots" size="small" border class="mb8">
+          <el-table v-if="shots.length" :data="pagedShots" size="small" border class="mb8" :row-class-name="shotRowClass">
             <el-table-column prop="id" label="#" width="52" />
             <el-table-column prop="shot_id" label="镜号" width="80" />
             <el-table-column prop="visual" label="画面" min-width="260" show-overflow-tooltip />
@@ -154,7 +158,11 @@
             <el-button v-if="detail.checkOverall === 'PASS'" type="success" :loading="confirming" @click="onConfirm">
               确认无误，进入下游制作
             </el-button>
-            <el-button v-else type="warning" disabled>自校验未通过，确认已被拦截（修分镜后重提）</el-button>
+            <template v-else>
+              <el-button type="warning" disabled>自校验未通过，确认已被拦截</el-button>
+              <el-button type="primary" :loading="confirming" @click="onRetryStoryboard" plain>重新生成分镜</el-button>
+              <span class="hint">会重新调用 LLM 拆分并再次自校验；已有产物会被覆盖</span>
+            </template>
           </div>
 
           <div class="actions" v-if="detail.status === 'CONFIRMED'">
@@ -214,7 +222,11 @@
 
         <!-- 历史任务 -->
         <el-card shadow="never">
-          <template #header><b>历史任务</b></template>
+          <template #header>
+            <b>历史任务</b>
+            <span class="hint ml8">按创建时间倒序，最新任务在最前</span>
+            <el-button size="small" text type="primary" style="float:right;" @click="loadHistory">刷新</el-button>
+          </template>
           <el-table :data="history" size="small" @row-click="openHistory">
             <el-table-column prop="id" label="#" width="60" />
             <el-table-column prop="title" label="标题" min-width="140" />
@@ -222,6 +234,9 @@
             <el-table-column prop="checkOverall" label="自校验" width="90" />
             <el-table-column prop="summary" label="摘要" min-width="240" show-overflow-tooltip />
           </el-table>
+          <el-pagination v-if="historyTotal > historyPage.size" layout="prev, pager, next" :total="historyTotal"
+            :page-size="historyPage.size" v-model:current-page="historyPage.page" @current-change="loadHistory"
+            class="mt8" />
         </el-card>
       </el-tab-pane>
     </el-tabs>
@@ -254,6 +269,8 @@ const task = ref(null)
 const detail = ref(null)
 const confirmResult = ref(null)
 const history = ref([])
+const historyTotal = ref(0)
+const historyPage = ref({ page: 1, size: 20 })
 const page = ref(1)
 const pageSize = 8
 let timer = null
@@ -384,14 +401,16 @@ async function onCreate() {
 async function poll(id) {
   stopTimer()
   timer = setInterval(async () => {
-    const d = await novelDirectApi.detail(id)
-    detail.value = d
-    task.value = d
-    page.value = 1
-    if (['PENDING', 'SCREENPLAY_RUNNING', 'STORYBOARD_RUNNING', 'CHECKING', 'ASSETS_RUNNING', 'COMFY_BOOTING'].includes(d.status)) {
-      if (!timer) timer = setInterval(() => poll(id), 4000)
-    } else {
-      stopTimer()
+    try {
+      const d = await novelDirectApi.detail(id)
+      detail.value = d
+      task.value = d
+      page.value = 1
+      if (!['PENDING', 'SCREENPLAY_RUNNING', 'STORYBOARD_RUNNING', 'CHECKING', 'ASSETS_RUNNING', 'COMFY_BOOTING'].includes(d.status)) {
+        stopTimer()
+      }
+    } catch (e) {
+      // 轮询期间后端重启/网络抖动不重抛，保持轮询
     }
   }, 4000)
 }
@@ -483,7 +502,30 @@ async function openHistory(row) {
 }
 
 async function loadHistory() {
-  history.value = await novelDirectApi.list()
+  const r = await novelDirectApi.list(historyPage.value.page, historyPage.value.size)
+  history.value = r.items || []
+  historyTotal.value = r.total || 0
+}
+
+function shotRowClass({ row }) {
+  const ev = row.events || []
+  return ev.length === 0 ? 'shot-no-events' : ''
+}
+
+/** 自校验未通过时：从 SCREENPLAY_DONE 重新跑分镜（保留已确认的编剧产物）。 */
+async function onRetryStoryboard() {
+  if (!task.value?.id) return
+  confirming.value = true
+  try {
+    // 先重置状态回到 SCREENPLAY_DONE，再用 screenplayConfirm 触发重跑
+    await novelDirectApi.screenplayConfirm(task.value.id)
+    ElMessage.success('已重新提交分镜拆分，请等待自校验')
+    poll(task.value.id)
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.message || e.message || '重试失败')
+  } finally {
+    confirming.value = false
+  }
 }
 
 onMounted(() => { loadHistory(); loadLibrary() })
@@ -502,4 +544,6 @@ onBeforeUnmount(() => stopTimer())
 .gen-input-row .el-input { flex: 1; min-width: 260px; }
 .novel-view { white-space: pre-wrap; line-height: 1.8; max-height: 60vh; overflow: auto; }
 .nd-tabs :deep(.el-tabs__item) { font-size: 15px; }
+.mt8 { margin-top: 8px; }
+:deep(.shot-no-events) { background-color: var(--el-color-danger-light-9) !important; }
 </style>
