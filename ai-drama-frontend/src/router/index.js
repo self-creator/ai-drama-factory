@@ -57,6 +57,12 @@ const routes = [
         component: () => import('@/views/drama/DramaDetail.vue'),
         meta: { title: '剧目详情', hidden: true },
       },
+      {
+        path: 'novel-direct',
+        name: 'novel-direct',
+        component: () => import('@/views/novel/NovelDirectView.vue'),
+        meta: { title: '小说直通', icon: 'Reading', group: '② 创作' },
+      },
 
       // ---------------- ③ 发布：把成片推出去 ----------------
       {

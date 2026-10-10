@@ -34,6 +34,9 @@ public class AuthFilter extends OncePerRequestFilter {
             "/api/auth/login",
             "/api/auth/register",
             "/api/plugins",
+            // 素材图预览：<img> 标签带不了 Bearer 头；越界防护在 service 层
+            // （previewFile 只放行 projectsRoot 白名单目录），此处按前缀放行。
+            "/api/novel-direct/file",
             "/error",
             "/actuator"
     );

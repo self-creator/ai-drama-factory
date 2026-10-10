@@ -1,0 +1,84 @@
+package com.drama.server.web;
+
+import com.drama.server.security.CurrentUser;
+import com.drama.server.service.NovelDirectService;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 小说直通（2026-10-09）：粘贴小说章节 → LLM 编剧/分镜 → prodline 自校验 →
+ * 用户确认清单 → 确认后落项目侧文件交引擎。
+ *
+ * <p>适配是分钟级任务：POST 只落库排期返回 id，前端轮询 GET /{id} 直到
+ * status=DONE（给确认清单）或 FAILED（给原因）。
+ */
+@RestController
+@RequestMapping("/api/novel-direct")
+public class NovelDirectController {
+
+    private final NovelDirectService service;
+
+    public NovelDirectController(NovelDirectService service) {
+        this.service = service;
+    }
+
+    public record CreateBody(String title, String novelText) {
+    }
+
+    @PostMapping
+    public Map<String, Object> create(@RequestBody CreateBody body) {
+        CurrentUser.require();
+        var p = service.create(body.title(), body.novelText());
+        return Map.of("id", p.getId(), "status", p.getStatus().name());
+    }
+
+    @GetMapping
+    public List<Map<String, Object>> list() {
+        CurrentUser.require();
+        return service.list();
+    }
+
+    @GetMapping("/{id}")
+    public Map<String, Object> detail(@PathVariable Long id) {
+        CurrentUser.require();
+        return service.detail(id);
+    }
+
+    @PostMapping("/{id}/confirm")
+    public Map<String, Object> confirm(@PathVariable Long id) {
+        CurrentUser.require();
+        return service.confirm(id);
+    }
+
+    /** 二道门：分镜确认后，自动出角色卡/场景图并生成素材验收清单。 */
+    @PostMapping("/{id}/generate-assets")
+    public Map<String, Object> generateAssets(@PathVariable Long id) {
+        CurrentUser.require();
+        return service.generateAssets(id);
+    }
+
+    /** 二道门：素材确认后代填全部配置直接出片（doctor 过了才起 run）。 */
+    @PostMapping("/{id}/produce")
+    public Map<String, Object> produce(@PathVariable Long id) {
+        CurrentUser.require();
+        return service.produce(id);
+    }
+
+    /** 素材图片预览（projectsRoot 白名单内；<img> 标签带不了 Bearer，不走 require，白名单在 service 层）。 */
+    @GetMapping(value = "/file", produces = "image/png")
+    public byte[] file(@RequestParam String path) {
+        try {
+            return java.nio.file.Files.readAllBytes(service.previewFile(path));
+        } catch (Exception e) {
+            throw new IllegalArgumentException("读取失败：" + e.getMessage());
+        }
+    }
+}

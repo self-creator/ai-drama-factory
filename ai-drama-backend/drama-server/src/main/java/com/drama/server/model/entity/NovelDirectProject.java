@@ -1,0 +1,124 @@
+package com.drama.server.model.entity;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.PrePersist;
+import jakarta.persistence.PreUpdate;
+import jakarta.persistence.Table;
+import lombok.Getter;
+import lombok.Setter;
+
+import java.time.Instant;
+
+/**
+ * 小说直通项目（2026-10-09）：用户粘贴小说章节 → LLM 编剧/分镜 → prodline 自校验 →
+ * 用户确认 → 落项目侧文件交流程引擎。
+ *
+ * <p>状态机：PENDING（排队）→ RUNNING（LLM 适配中）→ CHECKING（prodline 自校验中）
+ * → DONE（待用户确认）/ FAILED。确认后 CONFIRMED。
+ */
+@Entity
+@Table(name = "novel_direct")
+@Getter
+@Setter
+public class NovelDirectProject {
+
+    public enum Status {
+        PENDING, RUNNING, CHECKING, DONE, FAILED, CONFIRMED,
+        /** 素材生成中（角色卡/场景图，ComfyUI） */
+        ASSETS_RUNNING,
+        /** 素材出完待用户二次确认（验收清单已就绪） */
+        ASSETS_DONE,
+        /** 素材确认后分镜成片生产中（prodline run） */
+        PRODUCTION_RUNNING,
+        /** 成片生产完成 */
+        PRODUCTION_DONE,
+        /** 成片生产失败 */
+        PRODUCTION_FAILED
+    }
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @Column(nullable = false, length = 200)
+    private String title;
+
+    /** 用户粘贴的小说正文（一章或几章）。 */
+    @Column(nullable = false, columnDefinition = "text")
+    private String novelText;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 20)
+    private Status status = Status.PENDING;
+
+    /** 实际执行的能力提供方（silflow / mock …）。 */
+    @Column(length = 40)
+    private String providerId;
+
+    /** 适配摘要（人话）。 */
+    @Column(length = 500)
+    private String summary;
+
+    /** 适配原始产出 JSON（novel/events/storyboard 三键）。 */
+    @Column(columnDefinition = "text")
+    private String payloadJson;
+
+    /** 事件图谱 JSON（prodline EventGraph 契约）。 */
+    @Column(columnDefinition = "text")
+    private String eventsJson;
+
+    /** 分镜表 JSON（prodline StoryboardGate 契约）。 */
+    @Column(columnDefinition = "text")
+    private String storyboardJson;
+
+    /** prodline check 自校验报告 JSON。 */
+    @Column(columnDefinition = "text")
+    private String checkJson;
+
+    /** 自校验总判：PASS / FAIL。 */
+    @Column(length = 10)
+    private String checkOverall;
+
+    /** 确认后落盘的项目侧目录。 */
+    @Column(length = 400)
+    private String projectDir;
+
+    /** 素材验收清单 JSON（逐角色/逐场景：路径+生成参数+校验结果）。 */
+    @Column(columnDefinition = "text")
+    private String assetJson;
+
+    /** 代填好的 prodline profile 路径。 */
+    @Column(length = 400)
+    private String profilePath;
+
+    /** 成片 run 的 runId/runDir。 */
+    @Column(length = 100)
+    private String runId;
+
+    @Column(length = 400)
+    private String runDir;
+
+    /** 失败原因（人话）。 */
+    @Column(length = 1000)
+    private String errorMsg;
+
+    private Instant createdAt;
+    private Instant updatedAt;
+
+    @PrePersist
+    void prePersist() {
+        createdAt = Instant.now();
+        updatedAt = createdAt;
+    }
+
+    @PreUpdate
+    void preUpdate() {
+        updatedAt = Instant.now();
+    }
+}

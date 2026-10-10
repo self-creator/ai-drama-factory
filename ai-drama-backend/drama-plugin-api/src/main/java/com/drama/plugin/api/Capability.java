@@ -31,6 +31,7 @@ public enum Capability {
 
     // ---------- 人工干预：按需调用，不绑定工序 ----------
     TEXT_OPTIMIZER("TextOptimizer", "文本优化", null, TextOptimizer.class),
+    NOVEL_ADAPTER("NovelAdapter", "小说直通（编剧+分镜）", null, NovelAdapter.class),
 
     // ---------- 运营类 ----------
     DISTRIBUTION_PLATFORM("DistributionPlatform", "分发平台", null, DistributionPlatform.class),

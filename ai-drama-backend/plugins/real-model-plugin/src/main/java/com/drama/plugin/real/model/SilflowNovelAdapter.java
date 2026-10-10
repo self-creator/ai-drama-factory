@@ -1,0 +1,154 @@
+package com.drama.plugin.real.model;
+
+import com.drama.plugin.api.NovelAdapter;
+import com.drama.plugin.api.PluginContext;
+import com.drama.plugin.api.ProbeResult;
+import com.drama.plugin.api.Probeable;
+import com.drama.plugin.api.dto.StageRequest;
+import com.drama.plugin.api.dto.StageResult;
+import com.drama.plugin.api.util.Json;
+import org.pf4j.Extension;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 小说直通（真实）：一段小说正文 → 事件图谱 + 分镜表（prodline 门禁契约）。
+ *
+ * <p>两次 LLM 调用：①事件拆解（章节内发生什么事、谁在场）；②分镜拆分（角色锚点 +
+ * 逐镜画面/台词/时长 + 事件溯源）。输出 JSON 直接对齐 prodline 的
+ * EventGraph / StoryboardGate schema——不自造格式再转换（格式漂移 = 门禁全红）。
+ *
+ * <p>★ 分镜 prompt 的硬约束来自 prodline 门禁实测（2026-10-09）：
+ * chars 锚点非空、visual 非空、frames&gt;0、每镜 events 必须引用已拆出的事件 id。
+ */
+@Extension
+public class SilflowNovelAdapter implements NovelAdapter, Probeable {
+
+    @Override
+    public ProbeResult probe(PluginContext ctx) {
+        return SilflowProbe.llm(ctx, "小说直通");
+    }
+
+    @Override
+    public String providerId() {
+        return "silflow";
+    }
+
+    @Override
+    public int order() {
+        return 100;
+    }
+
+    @Override
+    public StageResult adapt(StageRequest request, PluginContext ctx) {
+        String novelText = request.upstream().get(NOVEL_TEXT_KEY);
+        if (novelText == null || novelText.isBlank()) {
+            throw new IllegalStateException("小说直通缺少正文（upstream[" + NOVEL_TEXT_KEY + "] 为空）");
+        }
+        String title = request.upstream().getOrDefault(NOVEL_TITLE_KEY, "").trim();
+
+        ctx.progress().report(null, "silflow 小说直通：①事件拆解");
+
+        // ── ①事件拆解 ────────────────────────────────────────────────
+        String evSystem = """
+                你是短剧改编编剧。请严格按 JSON 输出，不要任何解释：
+                {"novel":"书名","events":[
+                  {"id":"ev01","chapter":1,"title":"事件短标题","summary":"谁在何处做了什么、导致什么（50字内）","chars":["在场角色名"]}]}
+                要求：
+                1. id 从 ev01 起连续编号；chapter 填该事件对应的章节序号（正整数）。
+                2. 事件只保留有戏剧价值的节点（冲突/转折/悬念/情绪爆点），一章约 3~8 个。
+                3. chars 用原文人名，全篇统一（同一人不要两种写法）。
+                4. title/summary 必须具体到动作，不许写"发生了很多事"这类空话。
+                """;
+        String evUser = (title.isEmpty() ? "" : "书名/章节主题：" + title + "\n")
+                + "请从以下小说正文拆解事件：\n" + truncate(novelText, 16000);
+        Map<String, Object> evRoot = Json.readObject(SilflowLlm.extractJson(SilflowLlm.chat(ctx, evSystem, evUser)));
+        if (evRoot == null || !(evRoot.get("events") instanceof List<?> evList) || evList.isEmpty()) {
+            throw new IllegalStateException("事件拆解失败：LLM 未产出 events（或为空数组）");
+        }
+
+        ctx.progress().report(null, "silflow 小说直通：②分镜拆分");
+
+        // ── ②分镜拆分（吃正文+事件，保证溯源）───────────────────────
+        String sbSystem = """
+                你是短剧分镜师。请严格按 JSON 输出，不要任何解释：
+                {"chars":{"角色名":"外貌/年龄/服装锚点描述（40字内，供角色定妆图，一次定死全剧复用）"},
+                 "scenes":["场景ID如 雪镇街口"],
+                 "shots":[
+                  {"id":1,"shot_id":"zd-01","visual":"画面描述（含景别/机位/光线/角色动作表情，80字内）",
+                   "visualBasis":"原著依据（原文短语或'合理扩写'）","characters":["出场角色名"],
+                   "lines":["该镜台词，逐字照原文或忠实改编"],"frames":72,"events":["ev01"]}]}
+                硬约束（门禁逐条验收，违一条即废）：
+                1. chars 锚点必须非空且覆盖全部出场角色；同一角色描述全篇一致。
+                2. 每个 shot：visual 非空；frames=时长秒数×24（2~6秒，即 48~144）；events 必须引用事件 id。
+                3. 台词镜：lines 非空，台词逐字（后续配音与验收都以此为真值）。
+                4. 无台词反应镜：lines 用空数组，visual 写明动作与动作声（如憋笑、惊呼）。
+                5. shot_id 格式 zd-两位序号，与 id 一一对应；全篇 12~40 镜，节奏紧凑。
+                6. 开场 3 镜内必须立住钩子；每镜都有明确的戏剧职责。
+                """;
+        String sbUser = (title.isEmpty() ? "" : "作品：" + title + "\n")
+                + "事件图谱：\n" + Json.write(evRoot) + "\n\n小说正文：\n" + truncate(novelText, 12000);
+        Map<String, Object> sbRoot = Json.readObject(SilflowLlm.extractJson(SilflowLlm.chat(ctx, sbSystem, sbUser)));
+        if (sbRoot == null || !(sbRoot.get("shots") instanceof List<?> shotList) || shotList.isEmpty()) {
+            throw new IllegalStateException("分镜拆分失败：LLM 未产出 shots（或为空数组）");
+        }
+
+        // ── 兜底归一（缺省字段补齐，避免门禁因缺键误杀）────────────
+        normalizeShots(shotList);
+        String novel = strOr(evRoot, "novel", title.isEmpty() ? "未命名" : title);
+
+        Map<String, Object> eventsOut = new LinkedHashMap<>();
+        eventsOut.put("novel", novel);
+        eventsOut.put("events", evRoot.get("events"));
+
+        Map<String, Object> storyboardOut = new LinkedHashMap<>();
+        storyboardOut.put("novel", novel);
+        storyboardOut.put("chars", orEmptyMap(sbRoot.get("chars")));
+        storyboardOut.put("scenes", sbRoot.get("scenes") instanceof List<?> s ? s : List.of());
+        storyboardOut.put("shots", shotList);
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("novel", novel);
+        payload.put("events", eventsOut);
+        payload.put("storyboard", storyboardOut);
+        return StageResult.of(providerId(),
+                "小说直通：" + evList.size() + " 事件 / " + shotList.size() + " 镜（silflow）",
+                Json.write(payload));
+    }
+
+    /** 逐镜补齐门禁硬字段：id/shot_id/frames 缺省兜底，visual/visualBasis 空值补空串。 */
+    private static void normalizeShots(List<?> shotList) {
+        int i = 0;
+        for (Object o : shotList) {
+            i++;
+            if (!(o instanceof Map)) continue;
+            @SuppressWarnings("unchecked")
+            Map<String, Object> shot = (Map<String, Object>) o;
+            shot.putIfAbsent("id", i);
+            shot.putIfAbsent("shot_id", String.format("zd-%02d", i));
+            Object frames = shot.get("frames");
+            if (!(frames instanceof Number n) || n.longValue() <= 0) shot.put("frames", 72);
+            shot.putIfAbsent("visual", "");
+            shot.putIfAbsent("visualBasis", "");
+            shot.putIfAbsent("lines", new ArrayList<>());
+            shot.putIfAbsent("events", new ArrayList<>());
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> orEmptyMap(Object v) {
+        return v instanceof Map ? (Map<String, Object>) v : new LinkedHashMap<>();
+    }
+
+    private static String strOr(Map<String, Object> m, String k, String d) {
+        Object v = m.get(k);
+        return v == null || String.valueOf(v).isBlank() ? d : String.valueOf(v);
+    }
+
+    private static String truncate(String s, int max) {
+        return s.length() <= max ? s : s.substring(0, max) + "\n…（后文截断）";
+    }
+}
