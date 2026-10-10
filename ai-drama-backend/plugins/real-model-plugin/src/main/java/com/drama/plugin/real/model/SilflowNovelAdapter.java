@@ -116,8 +116,8 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
         String sbSystem = """
                 你是短剧分镜师。请严格按 JSON 输出，不要任何解释：
                 {"chars":{"角色名":"不可变锚定段：年龄段+脸型+发型发色+体型+标志服装（40字内，供角色定妆图，一次定死全剧复用；禁止表情/姿势等状态词）"},
-                 "scenes":["场景ID如 雪镇街口"],
-                 "sceneSpec":{"雪镇街口":{"location":"精确地点（如 北方小镇青石街东段）","timeOfDay":"具体时段（黄昏后/凌晨）","light":"光源方向与色温（西侧低角度橙光）","anchors":["3件可见环境实物：拴马桩/幌子/雪堆"],"weather":"天气"}},
+                 "scenes":["场景ID如 s01（自拟短ID，禁止照抄本示例的 ID 或示例里的任何专名）"],
+                 "sceneSpec":{"s01":{"location":"按本剧剧情自拟的精确地点","timeOfDay":"具体时段（黄昏后/凌晨）","light":"光源方向与色温（西侧低角度橙光）","anchors":["3件可见环境实物","来自本剧剧情","不得虚构示例外实物"],"weather":"天气"}},
                  "shots":[
                   {"id":1,"shot_id":"zd-01","scene":"雪镇街口",
                    "visual":"画面描述：景别/机位角度/光线 + 指名角色的可拍动作（含物理后果）+ 改变后的终态 + 运镜段，110字内",
@@ -137,6 +137,9 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
                 运镜硬约束（cam 字段与 visual 里的运镜段必须一致，违一条即废）：
                 8. **一镜一主运镜**：cam.move 只填一种运动（static 也算一种）；禁止同时填两个方向矛盾的运动
                    （如 dolly in 与 dolly out、pan left 与 pan right 出现在同一镜）。
+                8b. **visual 运镜段与 cam 必须同向**：cam.move=static 时 visual 禁止出现推/拉/摇/移/推进/
+                   转向等运动动词——视点切换写"切至"不写"推向"（如"镜头切至林婉视角"）；
+                   cam.move=dolly in 时 visual 必须同写推进。矛盾 = gen 期模型随机二选一。
                 9. 速度匹配时长：frames≤72（≤3秒）只允许 static/slow 简单运动；复杂运动（crane/orbit/whip pan）
                    只给 frames≥120 的长镜；情绪静场（对峙/对白）优先 static + 演员表演，不要为动而动。
                 10. cam.framing 必须写明运动中保持可读的主体（如"推近中始终锁定林婉的眼睛"），
@@ -144,6 +147,8 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
                 11. 对话正反打：同一场景连续对话镜，visual 必须交替给出双方朝向（A 左脸对右/B 右脸对左），
                     保持轴线一致；不得连续两镜用同角度同景别拍同一人（跳切感）。
                 12. 景别节奏：钩子镜必须是大特写或大全景之一；全篇禁止连续 3 镜同景别；每 5 镜内至少一次景别变化。
+                12b. 时长按戏剧节奏在 2~6 秒间分布，**全篇必须有长短分布**（如 2~3 秒镜 ≥1/3、
+                    4~6 秒镜 ≤1/3）——禁止所有镜取同一个时长；静场短、爆点长，让节奏有呼吸。
                 人物形象层硬约束（违一条即废）：
                 13. chars 锚定段只写不可变身份（年龄/脸型/发型发色/体型/标志服装），禁止写状态（表情/姿势/位置）
                     与负面词——"没有胡子的"这类 no-X 会把胡子画进画面；要删某物就删掉引入它的那句话。
@@ -156,8 +161,10 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
                 17. 物理后果：写因带果——一个因带 1~2 个可见果（"门被摔上→墙上照片震歪、烛焰压弯"）；
                     **台词镜（lines 非空）cam.move 必须 static 锁机位**（说话时多动作必漂脸，口型门会拦）。
                 场景层硬约束（违一条即废）：
-                18. sceneSpec 覆盖 scenes 全部场景 ID，字段齐全；同场景的 location/light/anchors 全篇不换
-                    （空间不漂移）；shot.scene 必须引用 sceneSpec 里存在的场景 ID。
+                18. sceneSpec 覆盖 scenes 全部场景 ID，字段齐全；**同一物理空间全篇只用一个场景 ID**
+                    （sceneSpec 一般 2~4 个，一镜一个新 ID 是错的）；同场景的 location/light/anchors
+                    全篇不换（空间不漂移）；shot.scene 必须引用 sceneSpec 里存在的场景 ID。
+                    location/anchors 一律按本剧剧情自拟，禁止照抄本示例措辞。
                 19. visual 引用场景锚点实物时用 sceneSpec.anchors 里的原词（如"幌子"不写成"旗子"）。
                 人物相对位置层硬约束（违一条即废）：
                 20. 每镜给 blocking：who 列出全部出场角色的「位置,朝画左/朝画右」，landmark 写主导接触线
