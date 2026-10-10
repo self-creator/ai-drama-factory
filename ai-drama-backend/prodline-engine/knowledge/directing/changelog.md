@@ -46,3 +46,10 @@
 - **2026-10-11（W0/W1 落地）**：① SilflowLlm 全程重试 ×1 已修（含 6 调用点接线）；
   ② accept-lipsync 新增 [单例]「ffmpeg 帧移修 offset FAIL 实测证伪」——三种物理正确的帧移
   均不能让 gate offset 线性回零，A 档降级实验档（accept_loop.py --experimental 门）。
+- **2026-10-11（W2 自进化内建落地）**：① shotlang_check `--store` 自动进料——条目落盘
+  `_inbox/<layer>.md`（同轮/跨轮/已回注三层去重）+ `stats.json` 跨源签名计数（单源连发不刷数）；
+  ② evolve.py——status 列 ≥2 源升级候选，propose 出回注 unified diff 预览（只预览不落地，人工闸）；
+  ③ accept_dashboard.py——一次通过率/翻转率/误报率（>15% 告警）HTML 看板；
+  ④ flow novel-adapt/v1 加 g0lang 阶段（gates.shotlangWarn）——A~K 判据 WARN 观察段，脚本从
+  gateScript 反推 drama-ext、存量 profile 零新增绑定，任何异常永不阻断；e2e 实测好工单 0 误伤、
+  坏工单 FAIL 全抓获。禁忌之夏 v3 进料 10 条（H4/H5 二次实锤 + K5 场景未定场 7 镜新规律候选）。

@@ -1,0 +1,88 @@
+{
+ "G2·从句代词": {
+  "count": 2,
+  "sources": [
+   "storyboard",
+   "storyboard.oldformat-20261011"
+  ],
+  "layers": [
+   "gen-char"
+  ],
+  "last": "G2-从句代词 · zd-02：visual 从句用裸代词作主语，建议指名道姓"
+ },
+ "E-疑似跳切": {
+  "count": 3,
+  "sources": [
+   "storyboard",
+   "storyboard.oldformat-20261011",
+   "storyboard.v3-20261011"
+  ],
+  "layers": [
+   "gen-cam"
+  ],
+  "last": "E-疑似跳切 · zd-07：与 zd-06 同景别同角色连续拍，确认朝向交替（轴线）"
+ },
+ "F-cam字段不全": {
+  "count": 2,
+  "sources": [
+   "storyboard",
+   "storyboard.oldformat-20261011"
+  ],
+  "layers": [
+   "gen-cam"
+  ],
+  "last": "F-cam字段不全 · zd-01：0/19 镜带 cam 字段——旧版分镜，建议重新拆分或手工补"
+ },
+ "H1·sceneSpec缺失": {
+  "count": 2,
+  "sources": [
+   "storyboard",
+   "storyboard.oldformat-20261011"
+  ],
+  "layers": [
+   "gen-scene"
+  ],
+  "last": "H1-sceneSpec缺失 · zd-01：无 sceneSpec 场景对象表——空间无状态，同场景跨镜光线/锚点会漂（sbSystem 第18条）"
+ },
+ "K1·blocking缺失": {
+  "count": 2,
+  "sources": [
+   "storyboard",
+   "storyboard.oldformat-20261011"
+  ],
+  "layers": [
+   "gen-block"
+  ],
+  "last": "K1-blocking缺失 · zd-01：0/19 镜带 blocking 字段——空间调度层未启用（sbSystem 第20条）"
+ },
+ "H4·疑似示例污染": {
+  "count": 1,
+  "sources": [
+   "storyboard.v3-20261011"
+  ],
+  "layers": [
+   "gen-scene"
+  ],
+  "last": "H4-疑似示例污染 · zd-01：sceneSpec 含示例措辞「某市某街」——sbSystem 示例被逐字复制，换中性示例后复查"
+ },
+ "H5·场景碎片化": {
+  "count": 1,
+  "sources": [
+   "storyboard.v3-20261011"
+  ],
+  "layers": [
+   "gen-scene"
+  ],
+  "last": "H5-场景碎片化 · zd-01：8 个场景 ID 中有重复 location（如「某市某街东段，别墅卧室」）——同一物理空间应只用一个场景 ID（sbSystem 第18条）"
+ },
+ "K5·场景首镜未定场": {
+  "count": 1,
+  "sources": [
+   "storyboard.v3-20261011"
+  ],
+  "layers": [
+   "gen-block"
+  ],
+  "last": "K5-场景首镜未定场 · zd-07：场景「z07」首镜无大全景/空镜定场——先花 1 秒让模型认片场"
+ }
+}

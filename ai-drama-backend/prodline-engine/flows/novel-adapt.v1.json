@@ -8,6 +8,7 @@
   "source",
   "graph",
   "g0",
+  "g0lang",
   "boot",
   "preflight",
   "gen",
@@ -66,6 +67,20 @@
     "requireVisualBasis": true
    },
    "_note": "G0 分镜前置门禁：锚点齐备＋visualBasis／角色卡／场景图实存＋参考图槽位逐张核验——不烧卡先拦。chars 键与角色卡目录文件词干全等（hasAsset），无定妆图的角色不得混进 chars（prompt 描述可出场，锚点必须真实）。",
+   "waits": [
+    "stage.graph.done"
+   ]
+  },
+  {
+   "id": "g0lang",
+   "action": "gates.shotlangWarn",
+   "args": {
+    "storyboard": "@paths.storyboard",
+    "gateScript": "@paths.gateScript",
+    "qcScript": "@paths.qcScript",
+    "python": "@paths.python"
+   },
+   "_note": "W2-4（2026-10-11）shotlang 分镜语言六层判据 WARN 观察段：A~K 判据只记不拦，报告落 storyboard 同目录 _shotlang_warn.json；脚本从 gateScript/qcScript 反推 drama-ext（存量 profile 零改动、零新增绑定），经验库 knowledge/directing 在则顺手 --store 进料。转硬门禁需 accept_dashboard 两周误伤率 0 的证据。",
    "waits": [
     "stage.graph.done"
    ]

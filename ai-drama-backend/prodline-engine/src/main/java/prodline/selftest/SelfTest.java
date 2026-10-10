@@ -44,7 +44,7 @@ public final class SelfTest {
      * T21–T41 全没跑）。写死数字是一次**显式**的代价，换"少跑必然变红"；
      * 不一致时输出里会直接给出正确数字，照抄即可（零猜测成本）。
      */
-    private static final int EXPECTED_CHECKS = 149;   // 改断言后按输出提示同步改（T17 参考图槽位 +1、gates.pictureRefs 专项门禁 +1、T48 事件图谱与双模块 +12、T48 扩展阶段按需挂载 +1、T49 标准模板 +1；2026-10-09 boot 必选项为既有断言的内容强化，不新增条数）
+    private static final int EXPECTED_CHECKS = 152;   // 改断言后按输出提示同步改（T17 参考图槽位 +1、gates.pictureRefs 专项门禁 +1、T48 事件图谱与双模块 +12、T48 扩展阶段按需挂载 +1、T49 标准模板 +1、T49 shotlang WARN 观察段 +3；2026-10-09 boot 必选项为既有断言的内容强化，不新增条数）
 
     /** 实际执行的断言条数（check 的"真值表"条数，不受早期 return 影响）。 */
     private static int executedChecks = 0;
@@ -457,8 +457,9 @@ public final class SelfTest {
                     writing != null && writing.required().size() == 7 && writing.required().contains("events")
                             && writing.extendAllow().contains("uat"),
                     writing == null ? "未发现 novel-writing/v1" : String.valueOf(writing.required()));
-            check("T48 双模块: 模块二 novel-adapt/v1 在册（2026-10-11：必经 18 阶段 …→final→review 强制人工签核，『不验收不外发』；g4/archive/archive_audio 可选）",
-                    adapt != null && adapt.required().size() == 18 && adapt.required().contains("graph")
+            check("T48 双模块: 模块二 novel-adapt/v1 在册（2026-10-11：必经 19 阶段 …→g0lang shotlang WARN 观察→…→final→review 强制人工签核，『不验收不外发』；g4/archive/archive_audio 可选）",
+                    adapt != null && adapt.required().size() == 19 && adapt.required().contains("graph")
+                            && adapt.required().contains("g0lang")
                             && adapt.required().containsAll(List.of("preflight", "boot", "accept", "qc", "muxaudio",
                                     "upscale", "normalize", "srcheck", "subtitle", "burn", "final", "review"))
                             && !adapt.required().contains("g4")
@@ -469,8 +470,46 @@ public final class SelfTest {
             var mountedAdapt = StandardFlows.inject(adapt, Map.of(), List.of("g4"));
             boolean hasReview = mountedAdapt.stream().anyMatch(s ->
                     s instanceof Map<?, ?> m2 && "review".equals(String.valueOf(m2.get("id"))));
-            check("T48 挂载: flow.mount=[g4] 注入 required(18，含 review)+g4=19 阶段（未挂载的 archive 不注入）",
-                    adapt != null && mountedAdapt.size() == 19 && hasReview, "mounted=" + mountedAdapt.size());
+            check("T48 挂载: flow.mount=[g4] 注入 required(19，含 review/g0lang)+g4=20 阶段（未挂载的 archive 不注入）",
+                    adapt != null && mountedAdapt.size() == 20 && hasReview, "mounted=" + mountedAdapt.size());
+
+            // ── T49 shotlang WARN 观察段（W2-4）：永不阻断 + 解析 + 留痕 + 优雅跳过 ──
+            // 用桩脚本验证 Java 包装层契约（真脚本的 e2e 由 dry-run/实跑负责，不在自检里依赖 capability 仓库）。
+            Path capRoot = root.resolve("cap/plugins");
+            Path dramaExt = capRoot.resolve("drama-ext");
+            Files.createDirectories(dramaExt);
+            Files.writeString(dramaExt.resolve("shotlang_check.py"),
+                    "import json,sys\n"
+                    + "print(json.dumps({'overall':'FAIL','fails':[['s1','X-判据','证据']],"
+                    + "'warns':[['s2','Y-判据','提示']]}))\n"
+                    + "sys.exit(2)\n", StandardCharsets.UTF_8);
+            Path qcGateDir = capRoot.resolve("qc-gate");
+            Files.createDirectories(qcGateDir);
+            Path anchor = qcGateDir.resolve("gate_lipsync.py");
+            Files.writeString(anchor, "# 占位：Java 侧只做路径算术，不执行它\n", StandardCharsets.UTF_8);
+            Path sb = root.resolve("sb/分镜.json");
+            Files.createDirectories(sb.getParent());
+            Files.writeString(sb, "{}", StandardCharsets.UTF_8);
+
+            var good = GatesPlugin.shotlangWarn(Map.of(
+                    "storyboard", sb.toString(), "gateScript", anchor.toString(), "python", "python"));
+            Path report = sb.toAbsolutePath().getParent().resolve("_shotlang_warn.json");
+            check("T49 观察段: 桩脚本报 FAIL/exit 2 → 段仍 PASS、fails=1 解析入册、报告落盘",
+                    "PASS".equals(good.status()) && "1".equals(String.valueOf(good.data().get("fails")))
+                            && Files.isRegularFile(report),
+                    "status=" + good.status() + " data=" + good.data());
+
+            var noAnchor = GatesPlugin.shotlangWarn(Map.of(
+                    "storyboard", sb.toString(), "gateScript", root.resolve("nope/x.py").toString()));
+            check("T49 观察段: 脚本定位失败 → PASS 跳过（note 说明），不炸",
+                    "PASS".equals(noAnchor.status()) && noAnchor.data().containsKey("note"),
+                    "data=" + noAnchor.data());
+
+            var noSb = GatesPlugin.shotlangWarn(Map.of("storyboard", root.resolve("missing.json").toString(),
+                    "gateScript", anchor.toString()));
+            check("T49 观察段: storyboard 不存在 → PASS 跳过",
+                    "PASS".equals(noSb.status()) && noSb.data().containsKey("note"),
+                    "data=" + noSb.data());
         } finally {
             // 临时目录留给系统清理（自检零依赖原则：不装不卸）
         }

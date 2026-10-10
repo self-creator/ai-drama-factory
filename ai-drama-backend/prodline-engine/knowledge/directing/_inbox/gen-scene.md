@@ -1,0 +1,3 @@
+- [WARN·单例] H1-sceneSpec缺失 · zd-01：无 sceneSpec 场景对象表——空间无状态，同场景跨镜光线/锚点会漂（sbSystem 第18条）  <!-- src:storyboard 2026-10-11 -->
+- [WARN·单例] H4-疑似示例污染 · zd-01：sceneSpec 含示例措辞「某市某街」——sbSystem 示例被逐字复制，换中性示例后复查  <!-- src:storyboard.v3-20261011 2026-10-11 -->
+- [WARN·单例] H5-场景碎片化 · zd-01：8 个场景 ID 中有重复 location（如「某市某街东段，别墅卧室」）——同一物理空间应只用一个场景 ID（sbSystem 第18条）  <!-- src:storyboard.v3-20261011 2026-10-11 -->

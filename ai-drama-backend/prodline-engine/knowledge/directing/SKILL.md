@@ -54,10 +54,11 @@ sbSystem 约束（Java 常量，分 6 层：1~12 通用+运镜 / 13~14 人物 / 
               / 18~19 场景 / 20~22 blocking）
    ↓ LLM 产 storyboard（cam/sceneSpec/blocking/beats 字段）
 shotlang_check.py 门禁（A~F 运镜 / G 人物 / I 动作 / H 场景 / K blocking，纯文本机判零烧卡）
-   ↓ FAIL/WARN
---digest 按层聚合 → 人工过目 → 粘进 gen-cam/char/motion/scene/block.md（[单例]）
-   ↓ 同类 ≥2 次升级 [规律]，≥3 次归并
-规律级经验回注 sbSystem 常量 → 下一部工单自动生效（真闭环）
+   ↓ FAIL/WARN（flow g0lang 阶段 WARN 观察段自动跑同一脚本，只记不拦）
+--store 自动进料（W2-1）：条目落盘 _inbox/<layer>.md 草稿区（三层去重）+ stats.json 跨源签名计数
+   ↓ evolve.py status 看 ≥2 源候选；evolve.py propose 出回注 unified diff 预览
+人工闸：确认 diff → 粘进 gen-*.md（[单例]）/ 回注 sbSystem 常量 → 下一部工单生效（真闭环）
+   ★ 机器永不自动改 gen-*.md / sbSystem——防单部片过拟合（复盘方案红线 3）
 ```
 
 经验文件的"方法论"段 = 已回注的规律级经验（勿删）；"经验条目"段 = digest 进料区。

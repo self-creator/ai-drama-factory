@@ -104,7 +104,7 @@ prodline board  --profile <p.json> --runDir <runsDir>/<runId>   # HTML 看板（
 | `trailer/v1` | 预告片/短片：超分 → 空放大验收 → 装配 → 伪字扫描 | creative → postprocess → srcheck → assemble → textcheck | — |
 | `novel-plan/v1` | 大纲阶段（剧本/小说）：**机器自检 → 人工签核**，未签核即卡住 | outline → approval | archive |
 | `novel-writing/v1` | **模块一 创意→小说**：创意包→大纲→签核→成稿→字数/污染/钩子门禁→收官产出**章节事件图谱**（模块二交接物） | creative → outline → approval → chapters → pollution → hook → events | uat |
-| `novel-adapt/v1` | **模块二 小说→成片**（单集）：事件图谱交接→**分镜事件溯源核验**（每镜 events 必须落图内）→出片→混音→装配→成片门禁 | source → graph → g0 → gen → g1 → audio → g2 → final → g3 | review（reviewer 回路：成片指纹签核）/ g4 / archive / archive_audio |
+| `novel-adapt/v1` | **模块二 小说→成片**（单集）：事件图谱交接→**分镜事件溯源核验**（每镜 events 必须落图内）→shotlang 分镜语言 WARN 观察（g0lang，只记不拦）→出片→混音→装配→成片门禁→**人工签核（强制，不验收不外发）** | source → graph → g0 → g0lang → gen → g1 → accept → qc → muxaudio → assemble → upscale → normalize → srcheck → subtitle → burn → final → review（强制） | g4 / archive / archive_audio |
 
 > **双模块契约**（2026-10-09，借鉴 Toonflow 章节事件图谱）：模块一收官产出 `novel-events.json`（gates.eventGraph 校验结构），模块二开工必验分镜溯源——每镜 `events` 引用必须落在图谱内，「改编自哪段」由机器可查的证据链代替口说；分集地图模式（episodePlan）下每个事件要么分给某集、要么显式 drop，悬空即 FAIL。
 

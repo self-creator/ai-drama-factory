@@ -36,6 +36,9 @@ public final class GatesPlugin implements Capability {
         ctx.registerAction("gates.final", GatesPlugin::finalCheck);
         ctx.registerAction("gates.referenceGraph", ReferenceGraph::check);
         ctx.registerAction("gates.storyboard", StoryboardGate::check);
+        // 2026-10-11 W2-4：shotlang 分镜语言六层判据 WARN 观察段。只记不拦（两周观察期，
+        // 误伤率 0 才议转硬门禁）；脚本不存/定位失败/跑挂一律跳过——存量项目零感知。
+        ctx.registerAction("gates.shotlangWarn", GatesPlugin::shotlangWarn);
         // 参考图绑定专项门禁（2026-10-06 起始帧缺绑事故）：与 G0 第⑤判据同源（StoryboardGate.pictureErrors），
         // 但只吃 storyboard 一个必填、不引入 charsDir/scenesDir/visualBasis 依赖 —— 供 refs 出片流在
         // 「不把老项目挡在门外」的前提下把起始帧静默丢失拦在 gen 之前。详见 StoryboardGate.checkPictureRefs。
@@ -68,6 +71,108 @@ public final class GatesPlugin implements Capability {
     }
 
     /** 按名派发（自检也可直接调用，保证"注册了什么"与"验了什么"是同一条路径）。 */
+    /**
+     * W2-4 shotlang 分镜语言 WARN 观察段：跑 drama-ext/shotlang_check.py（A~K 六层判据），
+     * 结论写报告落盘，**任何情况都 PASS**——它是观察哨不是闸门。
+     *
+     * <p>脚本定位不新增 profile 绑定：从既有键（gateScript/qcScript/upscaleScript 任一）
+     * 反推 prodline-capability/plugins 根，取其 drama-ext 兄弟目录——存量 profile 零改动；
+     * 定位失败 = 跳过（note 说明），不炸。经验库 --store 进料为 best-effort：
+     * 找到 knowledge/directing（cwd 相对或引擎制品向上找）才挂，找不到只出报告。
+     */
+    public static Capability.ActionResult shotlangWarn(Map<String, Object> args) {
+        Map<String, Object> d = new LinkedHashMap<>();
+        String storyboard = ScriptBridge.str(args, "storyboard", null);
+        if (storyboard == null || storyboard.isEmpty() || !Files.isRegularFile(Path.of(storyboard))) {
+            d.put("note", "storyboard 未绑定或不存在——shotlang WARN 观察段跳过（永不阻断）");
+            return Capability.ActionResult.pass(d);
+        }
+        Path script = null;
+        for (String anchor : new String[]{"gateScript", "qcScript", "upscaleScript"}) {
+            String a = ScriptBridge.str(args, anchor, null);
+            if (a == null || a.isEmpty()) continue;
+            Path parent = Path.of(a).toAbsolutePath().getParent();
+            Path grand = parent == null ? null : parent.getParent();
+            if (grand == null) continue;
+            Path cand = grand.resolve("drama-ext").resolve("shotlang_check.py");
+            if (Files.isRegularFile(cand)) { script = cand; break; }
+        }
+        if (script == null) {
+            d.put("note", "shotlang_check.py 定位失败（gateScript/qcScript/upscaleScript 均未指向 "
+                    + "prodline-capability/plugins 内）——观察段跳过");
+            return Capability.ActionResult.pass(d);
+        }
+        List<String> cmd = new ArrayList<>();
+        cmd.add(ScriptBridge.str(args, "python", "python"));
+        cmd.add(script.toString());
+        cmd.add("--storyboard");
+        cmd.add(storyboard);
+        cmd.add("--json");
+        Path knowledge = locateKnowledge();
+        if (knowledge != null) {
+            cmd.add("--store");
+            cmd.add(knowledge.toString());
+        }
+        Map<String, String> env = new LinkedHashMap<>();
+        env.put("PYTHONUTF8", "1");
+        env.put("PYTHONIOENCODING", "utf-8");
+        Proc.Out o;
+        try {
+            o = Proc.run(cmd, script.getParent(), env, Json.longOr(args, "timeoutSec", 300));
+        } catch (RuntimeException spawnFail) {
+            // 观察段契约：解释器缺失/子进程起不来也是「跳过」，绝不把观察哨变成炸点
+            d.put("note", "shotlang 子进程启动失败（观察段跳过，永不阻断）：" + spawnFail.getMessage());
+            return Capability.ActionResult.pass(d);
+        }
+        d.put("script", script.toString());
+        d.put("exit", o.code());
+        Map<String, Object> parsed = null;
+        try {
+            Object v = Json.parse(o.out());
+            if (v instanceof Map<?, ?> m) {
+                @SuppressWarnings("unchecked") Map<String, Object> mm = (Map<String, Object>) m;
+                parsed = mm;
+            }
+        } catch (RuntimeException ignored) { /* 报告里记原始输出 */ }
+        if (parsed != null) {
+            d.put("overall", String.valueOf(parsed.get("overall")));
+            d.put("fails", Json.arr(parsed, "fails").size());
+            d.put("warns", Json.arr(parsed, "warns").size());
+            d.put("digestStored", parsed.get("digest_store"));
+        } else {
+            d.put("stdoutTail", o.outTail(15));
+            d.put("stderrTail", o.errTail(8));
+        }
+        // 报告落盘（留痕 = 观察段的全部职责）：storyboard 同目录 _shotlang_warn.json
+        try {
+            Map<String, Object> report = new LinkedHashMap<>(d);
+            if (parsed != null) report.put("detail", parsed);
+            Path out = Path.of(storyboard).toAbsolutePath().getParent().resolve("_shotlang_warn.json");
+            Files.writeString(out, Json.write(report), StandardCharsets.UTF_8);
+            d.put("report", out.toString());
+        } catch (Exception e) {
+            d.put("reportError", "报告写盘失败（观察段仍 PASS）：" + e.getMessage());
+        }
+        d.put("note", "WARN 观察段：只记不拦；转硬门禁需两周误伤率 0 的看板证据（accept_dashboard）");
+        return Capability.ActionResult.pass(d);
+    }
+
+    /** knowledge/directing 定位：cwd 相对优先，其次从引擎制品目录向上找模块根。 */
+    private static Path locateKnowledge() {
+        Path rel = Path.of("knowledge", "directing");
+        if (Files.isDirectory(rel)) return rel.toAbsolutePath();
+        try {
+            Path code = Path.of(GatesPlugin.class.getProtectionDomain().getCodeSource()
+                    .getLocation().toURI());
+            Path base = Files.isDirectory(code) ? code : code.getParent();
+            for (Path p = base; p != null; p = p.getParent()) {
+                Path cand = p.resolve("knowledge").resolve("directing");
+                if (Files.isDirectory(cand)) return cand;
+            }
+        } catch (Exception ignored) { }
+        return null;
+    }
+
     public static Capability.ActionResult gateByName(String gate, Map<String, Object> args) {
         return switch (gate) {
             case "aiFlavor" -> gate(args, "gate_ai_flavor.py", SPEC_AI_FLAVOR, "AI 味体检不通过");
