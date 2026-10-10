@@ -678,9 +678,11 @@ public class NovelDirectService {
     /** 本地 raw：只返回模型原始文本。 */
     private String completeLocalRaw(String system, String user) throws java.io.IOException {
         ensureLocalLlm();
+        // 注意：该模型（Qwen3.8 MTP）原生 thinking 标签是 <think>，不是 <thinking>。
+        // 用 <thinking> 空块会让模型第一个 token 直接输出 <|im_end|>（空内容报错）。
         String prompt = "<|im_start|>system\n" + system + "<|im_end|>\n"
                 + "<|im_start|>user\n" + user + "<|im_end|>\n"
-                + "<|im_start|>assistant\n<thinking>\n\n</thinking>\n\n";
+                + "<|im_start|>assistant\n<think>\n\n</think>\n\n";
         String body = Json.write(Map.of(
                 "prompt", prompt,
                 "n_predict", -1,
