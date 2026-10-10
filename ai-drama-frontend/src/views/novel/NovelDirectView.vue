@@ -1,142 +1,239 @@
 <template>
   <div class="page">
-    <PageHeader title="小说直通" subtitle="粘贴一章或几章小说 → AI 编剧拆解事件与分镜 → 引擎自校验 → 你确认后进入下游制作" />
+    <PageHeader title="小说直通" subtitle="① AI 写小说 → ② 生成编剧与分镜 → ③ 出素材 → ④ 出片，全程自动拉起/释放本地算力" />
 
-    <!-- ① 输入 -->
-    <el-card shadow="never" class="mb">
-      <template #header><b>① 输入小说</b></template>
-      <el-input v-model="title" placeholder="作品标题（可空，AI 会自拟）" maxlength="100" class="mb8" />
-      <el-input
-        v-model="novelText"
-        type="textarea"
-        :rows="12"
-        placeholder="粘贴小说正文（一章或几章，最多 20 万字）…"
-      />
-      <div class="actions">
-        <el-button type="primary" :loading="creating" :disabled="!novelText.trim()" @click="onCreate">
-          开始编剧与分镜拆分
-        </el-button>
-        <span v-if="task && ['PENDING','RUNNING','CHECKING'].includes(task.status)" class="hint">
-          {{ statusText }}（分钟级任务，自动刷新中…）
-        </span>
-      </div>
-    </el-card>
+    <el-tabs v-model="activeTab" class="nd-tabs">
+      <!-- ══════════ 页签一：AI 生成小说 ══════════ -->
+      <el-tab-pane label="AI 生成小说" name="gen">
+        <!-- A. 输入 -->
+        <el-card shadow="never" class="mb">
+          <template #header><b>① 给主旨，出小说</b><span class="hint ml8">留空则由千问自定题材；本地千问自动启动、写完自动释放显存</span></template>
+          <div class="gen-input-row">
+            <el-input v-model="novelTheme" placeholder="（可选）主旨/梗概，如：雨夜天台，两个陌生人因为一把伞相识，藏着共同秘密" />
+            <el-select v-model="novelProvider" style="width:200px;flex-shrink:0;">
+              <el-option label="本地千问 27B（默认）" value="local" />
+              <el-option label="云端 Qwen2.5-72B（快）" value="cloud" />
+            </el-select>
+            <el-button type="primary" :loading="genNoveling" @click="onGenNovel" style="flex-shrink:0;">
+              {{ genNoveling ? (usingLocal ? '本地千问写作中…（约30~50分钟）' : '云端写作中…') : '生成小说' }}
+            </el-button>
+          </div>
+        </el-card>
 
-    <!-- ② 自校验清单 -->
-    <el-card v-if="detail" shadow="never" class="mb">
-      <template #header>
-        <b>② 自校验检查清单</b>
-        <el-tag :type="checkTagType" class="ml8">{{ detail.checkOverall || '进行中' }}</el-tag>
-        <span class="hint ml8">由 prodline 流程引擎门禁核验（结构/锚点/视觉依据/事件溯源）</span>
-      </template>
-
-      <template v-if="detail.check && detail.check.storyboard">
-        <div class="check-line">
-          分镜门禁：<el-tag :type="detail.check.storyboardStatus === 'PASS' ? 'success' : 'danger'" size="small">
-            {{ detail.check.storyboardStatus }}</el-tag>
-          <span class="hint ml8">共 {{ detail.check.storyboard.shots }} 镜 / {{ detail.check.storyboard.chars }} 个角色锚点</span>
-        </div>
-        <div class="check-line">
-          事件图谱门禁：<el-tag :type="detail.check.eventsStatus === 'PASS' ? 'success' : 'danger'" size="small">
-            {{ detail.check.eventsStatus || '—' }}</el-tag>
-          <span v-if="detail.check.events" class="hint ml8">{{ detail.check.events.events }} 个事件</span>
-        </div>
-        <el-alert
-          v-if="detail.check.storyboard && detail.check.storyboard.errors"
-          type="error" :closable="false" class="mb8"
-          :title="`分镜未过门禁（${detail.check.storyboard.errors.length} 项）`">
-          <div v-for="(e, i) in detail.check.storyboard.errors" :key="i">· {{ e }}</div>
-        </el-alert>
-        <el-alert v-if="detail.errorMsg" type="error" :closable="false" :title="detail.errorMsg" class="mb8" />
-      </template>
-
-      <!-- 分镜表预览 -->
-      <el-table v-if="shots.length" :data="pagedShots" size="small" border class="mb8">
-        <el-table-column prop="id" label="#" width="52" />
-        <el-table-column prop="shot_id" label="镜号" width="80" />
-        <el-table-column prop="visual" label="画面" min-width="260" show-overflow-tooltip />
-        <el-table-column label="台词" min-width="180">
-          <template #default="{ row }">
-            <span v-if="(row.lines || []).length">{{ (row.lines || []).join(' / ') }}</span>
-            <el-tag v-else size="small" type="info">无台词镜</el-tag>
+        <!-- B. 生成结果 -->
+        <el-card v-if="genResult" shadow="never" class="mb">
+          <template #header>
+            <b>② 生成结果</b>
+            <el-tag :type="genResult.provider === 'local' ? 'success' : 'info'" size="small" class="ml8">
+              {{ genResult.provider === 'local' ? '本地千问' : '云端' }}</el-tag>
+            <span class="hint ml8">已自动存入小说库（可修改后再用）</span>
           </template>
-        </el-table-column>
-        <el-table-column prop="frames" label="帧数" width="70" />
-        <el-table-column prop="events" label="事件" width="110">
-          <template #default="{ row }">{{ (row.events || []).join(',') }}</template>
-        </el-table-column>
-      </el-table>
-      <el-pagination
-        v-if="shots.length > pageSize" layout="prev, pager, next" :page-size="pageSize"
-        :total="shots.length" v-model:current-page="page" class="mb8" />
+          <el-input v-model="genResult.title" placeholder="标题" maxlength="100" class="mb8" />
+          <el-input v-model="genResult.novel" type="textarea" :rows="14" />
+          <div class="actions">
+            <el-button type="success" @click="useResultToAdapt">用这篇生成编剧</el-button>
+            <span class="hint">{{ (genResult.novel || '').length }} 字</span>
+          </div>
+        </el-card>
 
-      <!-- ③ 确认 -->
-      <div class="actions" v-if="detail.status === 'DONE'">
-        <el-button v-if="detail.checkOverall === 'PASS'" type="success" :loading="confirming" @click="onConfirm">
-          确认无误，进入下游制作
-        </el-button>
-        <el-button v-else type="warning" disabled>自校验未通过，确认已被拦截（修分镜后重提）</el-button>
-      </div>
+        <!-- C. 小说库 -->
+        <el-card shadow="never">
+          <template #header>
+            <b>小说库</b><span class="hint ml8">AI 生成的小说自动入库，可查看、复用、删除</span>
+            <el-button size="small" text type="primary" style="float:right;" @click="loadLibrary">刷新</el-button>
+          </template>
+          <el-table :data="library" size="small" v-loading="libraryLoading">
+            <el-table-column prop="title" label="标题" min-width="160" show-overflow-tooltip />
+            <el-table-column prop="chars" label="字数" width="90" />
+            <el-table-column label="来源" width="90">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.provider === 'local' ? 'success' : row.provider === 'cloud' ? 'info' : 'warning'">
+                  {{ { local: '本地', cloud: '云端', manual: '手动' }[row.provider] || row.provider }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="createdAt" label="时间" width="190" />
+            <el-table-column label="操作" width="230" fixed="right">
+              <template #default="{ row }">
+                <el-button size="small" text type="primary" @click="viewLibrary(row)">查看</el-button>
+                <el-button size="small" text type="success" @click="useLibraryToAdapt(row)">生成编剧</el-button>
+                <el-popconfirm title="确定删除这篇小说？不可恢复" @confirm="removeLibrary(row)">
+                  <template #reference><el-button size="small" text type="danger">删除</el-button></template>
+                </el-popconfirm>
+              </template>
+            </el-table-column>
+          </el-table>
+          <el-pagination v-if="libraryTotal > libraryPage.size" layout="prev, pager, next" :total="libraryTotal"
+            :page-size="libraryPage.size" v-model:current-page="libraryPage.page" @current-change="loadLibrary" />
+        </el-card>
+      </el-tab-pane>
 
-      <!-- ④ 一道门确认结果 -->
-      <div class="actions" v-if="detail.status === 'CONFIRMED'">
-        <el-button type="primary" :loading="asseting" @click="onGenAssets">
-          下一步：自动出角色卡与场景图
-        </el-button>
-        <span class="hint">出完会生成素材验收清单，确认后才开跑成片</span>
-      </div>
-      <el-alert v-if="detail.status === 'CONFIRMED' && confirmResult" type="success" :closable="false"
-        :title="'分镜已落盘：' + confirmResult.projectDir" class="mb8" />
+      <!-- ══════════ 页签二：生成编剧 ══════════ -->
+      <el-tab-pane label="生成编剧" name="adapt">
+        <!-- 输入 -->
+        <el-card shadow="never" class="mb">
+          <template #header><b>① 输入小说</b><span class="hint ml8">粘贴小说正文，或从「AI 生成小说」页签点「生成编剧」带过来</span></template>
+          <el-input v-model="title" placeholder="作品标题（可空，AI 会自拟）" maxlength="100" class="mb8" />
+          <el-input v-model="novelText" type="textarea" :rows="10"
+            placeholder="粘贴小说正文（一章或几章，最多 20 万字）…" />
+          <div class="actions">
+            <el-button type="primary" :loading="creating" :disabled="!novelText.trim()" @click="onCreate">生成编剧</el-button>
+            <span v-if="task && ['PENDING','SCREENPLAY_RUNNING','STORYBOARD_RUNNING','CHECKING','COMFY_BOOTING'].includes(task.status)" class="hint">
+              {{ statusText }}（自动刷新中…）
+            </span>
+          </div>
+        </el-card>
 
-      <!-- ⑤ 素材验收清单（二道门） -->
-      <template v-if="detail.status === 'ASSETS_DONE' || (detail.assets && ['ASSETS_DONE','PRODUCTION_RUNNING','PRODUCTION_DONE','PRODUCTION_FAILED'].includes(detail.status))">
-        <div class="check-line mb8">
-          <b>素材验收清单</b>
-          <el-tag :type="detail.assets?.overall === 'PASS' ? 'success' : 'danger'" size="small" class="ml8">
-            {{ detail.assets?.overall || '—' }}</el-tag>
-          <span class="hint ml8">逐张核对：角色定妆卡 / 场景图（ComfyUI Qwen-Image）</span>
-        </div>
-        <el-row :gutter="12" class="mb8">
-          <el-col v-for="a in allAssets" :key="a.file" :span="4">
-            <el-card shadow="hover" body-style="padding:6px">
-              <el-image :src="assetSrc(a.file)" fit="cover" style="width:100%;height:150px"
-                :preview-src-list="[assetSrc(a.file)]" preview-teleported />
-              <div class="asset-name">
-                <el-tag size="small" :type="a.type === 'char' ? 'primary' : 'warning'">{{ a.type === 'char' ? '角色' : '场景' }}</el-tag>
-                {{ a.name }}
-                <el-tag v-if="a.source === 'user-upload'" size="small" type="success">已替换</el-tag>
-              </div>
-              <el-upload :show-file-list="false" accept="image/png,image/jpeg"
-                :before-upload="(f) => onUploadAsset(a, f) || false">
-                <el-button size="small" text type="primary" :loading="uploadingFile === a.file">不满意？上传替换</el-button>
-              </el-upload>
-            </el-card>
-          </el-col>
-        </el-row>
-        <div class="actions" v-if="detail.status === 'ASSETS_DONE'">
-          <el-button v-if="detail.assets?.overall === 'PASS'" type="success" :loading="producing" @click="onProduce">
-            确认素材，代填配置直接出片
-          </el-button>
-          <el-button v-else type="warning" disabled>素材自校验未过（有缺图），请重试生成</el-button>
-        </div>
+        <!-- 编剧确认 -->
+        <el-card v-if="detail && ['SCREENPLAY_RUNNING','SCREENPLAY_DONE','STORYBOARD_RUNNING'].includes(detail.status)" shadow="never" class="mb">
+          <template #header>
+            <b>①.5 编剧确认</b>
+            <el-tag v-if="detail.status === 'SCREENPLAY_DONE'" type="warning" class="ml8">待确认</el-tag>
+            <span class="hint ml8">{{ detail.summary }}</span>
+          </template>
+          <el-alert v-if="detail.status === 'SCREENPLAY_RUNNING'" type="info" :closable="false" class="mb8"
+            title="AI 编剧中：拆解事件图谱（约 1~2 分钟）…" />
+          <el-alert v-if="detail.status === 'STORYBOARD_RUNNING'" type="info" :closable="false" class="mb8"
+            title="编剧已确认，AI 分镜拆分中（约 1~2 分钟）…" />
+          <el-table v-if="events.length" :data="events" size="small" border class="mb8">
+            <el-table-column prop="id" label="事件" width="70" />
+            <el-table-column prop="title" label="标题" min-width="140" />
+            <el-table-column prop="summary" label="剧情" min-width="260" show-overflow-tooltip />
+            <el-table-column prop="chars" label="在场角色" min-width="120" show-overflow-tooltip />
+          </el-table>
+          <div class="actions" v-if="detail.status === 'SCREENPLAY_DONE'">
+            <el-button type="primary" :loading="confirming" @click="onConfirmScreenplay">确认编剧，开始分镜拆分</el-button>
+            <span class="hint">确认后进入分镜环节；不满意可修改小说后重新生成编剧</span>
+          </div>
+        </el-card>
+
+        <!-- 自校验清单 -->
+        <el-card v-if="detail" shadow="never" class="mb">
+          <template #header>
+            <b>② 自校验检查清单</b>
+            <el-tag :type="checkTagType" class="ml8">{{ detail.checkOverall || '进行中' }}</el-tag>
+            <span class="hint ml8">由 prodline 流程引擎门禁核验（结构/锚点/视觉依据/事件溯源）</span>
+          </template>
+          <template v-if="detail.check && detail.check.storyboard">
+            <div class="check-line">
+              分镜门禁：<el-tag :type="detail.check.storyboardStatus === 'PASS' ? 'success' : 'danger'" size="small">
+                {{ detail.check.storyboardStatus }}</el-tag>
+              <span class="hint ml8">共 {{ detail.check.storyboard.shots }} 镜 / {{ detail.check.storyboard.chars }} 个角色锚点</span>
+            </div>
+            <div class="check-line">
+              事件图谱门禁：<el-tag :type="detail.check.eventsStatus === 'PASS' ? 'success' : 'danger'" size="small">
+                {{ detail.check.eventsStatus || '—' }}</el-tag>
+              <span v-if="detail.check.events" class="hint ml8">{{ detail.check.events.events }} 个事件</span>
+            </div>
+            <el-alert v-if="detail.check.storyboard && detail.check.storyboard.errors" type="error" :closable="false" class="mb8"
+              :title="`分镜未过门禁（${detail.check.storyboard.errors.length} 项）`">
+              <div v-for="(e, i) in detail.check.storyboard.errors" :key="i">· {{ e }}</div>
+            </el-alert>
+            <el-alert v-if="detail.errorMsg" type="error" :closable="false" :title="detail.errorMsg" class="mb8" />
+          </template>
+
+          <el-table v-if="shots.length" :data="pagedShots" size="small" border class="mb8">
+            <el-table-column prop="id" label="#" width="52" />
+            <el-table-column prop="shot_id" label="镜号" width="80" />
+            <el-table-column prop="visual" label="画面" min-width="260" show-overflow-tooltip />
+            <el-table-column label="台词" min-width="180">
+              <template #default="{ row }">
+                <span v-if="(row.lines || []).length">{{ (row.lines || []).join(' / ') }}</span>
+                <el-tag v-else size="small" type="info">无台词镜</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="frames" label="帧数" width="70" />
+            <el-table-column prop="events" label="事件" width="110">
+              <template #default="{ row }">{{ (row.events || []).join(',') }}</template>
+            </el-table-column>
+          </el-table>
+          <el-pagination v-if="shots.length > pageSize" layout="prev, pager, next" :page-size="pageSize"
+            :total="shots.length" v-model:current-page="page" class="mb8" />
+
+          <div class="actions" v-if="detail.status === 'DONE'">
+            <el-button v-if="detail.checkOverall === 'PASS'" type="success" :loading="confirming" @click="onConfirm">
+              确认无误，进入下游制作
+            </el-button>
+            <el-button v-else type="warning" disabled>自校验未通过，确认已被拦截（修分镜后重提）</el-button>
+          </div>
+
+          <div class="actions" v-if="detail.status === 'CONFIRMED'">
+            <el-button type="primary" :loading="asseting" @click="onGenAssets">下一步：自动出角色卡与场景图</el-button>
+            <span class="hint">出完会生成素材验收清单，确认后才开跑成片</span>
+          </div>
+          <el-alert v-if="detail.status === 'CONFIRMED' && confirmResult" type="success" :closable="false"
+            :title="'分镜已落盘：' + confirmResult.projectDir" class="mb8" />
+
+          <!-- 素材验收清单（二道门） -->
+          <template v-if="detail.status === 'ASSETS_DONE' || (detail.assets && ['ASSETS_DONE','PRODUCTION_RUNNING','PRODUCTION_DONE','PRODUCTION_FAILED'].includes(detail.status))">
+            <div class="check-line mb8">
+              <b>素材验收清单</b>
+              <el-tag :type="detail.assets?.overall === 'PASS' ? 'success' : 'danger'" size="small" class="ml8">
+                {{ detail.assets?.overall || '—' }}</el-tag>
+              <span class="hint ml8">逐张核对：角色定妆卡 / 场景图（ComfyUI Qwen-Image）</span>
+            </div>
+            <el-row :gutter="12" class="mb8">
+              <el-col v-for="a in allAssets" :key="a.file" :span="4">
+                <el-card shadow="hover" body-style="padding:6px">
+                  <el-image :src="assetSrc(a.file)" fit="cover" style="width:100%;height:150px"
+                    :preview-src-list="[assetSrc(a.file)]" preview-teleported />
+                  <div class="asset-name">
+                    <el-tag size="small" :type="a.type === 'char' ? 'primary' : 'warning'">{{ a.type === 'char' ? '角色' : '场景' }}</el-tag>
+                    {{ a.name }}
+                    <el-tag v-if="a.source === 'user-upload'" size="small" type="success">已替换</el-tag>
+                  </div>
+                  <el-upload :show-file-list="false" accept="image/png,image/jpeg"
+                    :before-upload="(f) => onUploadAsset(a, f) || false">
+                    <el-button size="small" text type="primary" :loading="uploadingFile === a.file">不满意？上传替换</el-button>
+                  </el-upload>
+                </el-card>
+              </el-col>
+            </el-row>
+            <div class="actions" v-if="detail.status === 'ASSETS_DONE'">
+              <el-button v-if="detail.assets?.overall === 'PASS'" type="success" :loading="producing" @click="onProduce">
+                确认素材，代填配置直接出片
+              </el-button>
+              <el-button v-else type="warning" disabled>素材自校验未过（有缺图），请重试生成</el-button>
+            </div>
+          </template>
+          <div v-if="detail.status === 'ASSETS_RUNNING'" class="mb8" style="display:flex;align-items:center;gap:12px;">
+            <el-alert type="info" :closable="false" title="角色卡/场景图生成中（ComfyUI，逐张 1~3 分钟）…" style="flex:1;" />
+            <el-button size="small" :loading="refreshing" @click="manualRefresh">刷新</el-button>
+          </div>
+          <el-alert v-if="detail.status === 'COMFY_BOOTING'" type="info" :closable="false" class="mb8"
+            title="成片模块（ComfyUI）冷启动中：约 1~3 分钟，就绪后自动继续出片（请勿重复点击）" />
+          <el-alert v-if="detail.status === 'FAILED' && detail.errorMsg" type="error" :closable="false" class="mb8">
+            <template #title>
+              失败：{{ detail.errorMsg }}
+              <el-button size="small" type="warning" style="margin-left:12px;" :loading="confirming" @click="onRetryAssets">重试生成素材</el-button>
+            </template>
+          </el-alert>
+          <el-alert v-if="detail.status === 'PRODUCTION_RUNNING'" type="success" :closable="false"
+            :title="'分镜成片生产中：profile 已代填 ' + (detail.profilePath || '') + '，台账见 ' + runWatch" class="mb8" />
+        </el-card>
+
+        <!-- 历史任务 -->
+        <el-card shadow="never">
+          <template #header><b>历史任务</b></template>
+          <el-table :data="history" size="small" @row-click="openHistory">
+            <el-table-column prop="id" label="#" width="60" />
+            <el-table-column prop="title" label="标题" min-width="140" />
+            <el-table-column prop="status" label="状态" width="110" />
+            <el-table-column prop="checkOverall" label="自校验" width="90" />
+            <el-table-column prop="summary" label="摘要" min-width="240" show-overflow-tooltip />
+          </el-table>
+        </el-card>
+      </el-tab-pane>
+    </el-tabs>
+
+    <!-- 小说查看弹窗 -->
+    <el-dialog v-model="viewDialog" :title="viewItem.title" width="720px" top="6vh">
+      <div class="hint mb8">主旨：{{ viewItem.theme || '（无）' }} · {{ (viewItem.content || '').length }} 字 · {{ viewItem.createdAt }}</div>
+      <div class="novel-view">{{ viewItem.content }}</div>
+      <template #footer>
+        <el-button type="success" @click="useViewedToAdapt">用这篇生成编剧</el-button>
       </template>
-      <el-alert v-if="detail.status === 'ASSETS_RUNNING'" type="info" :closable="false"
-        title="角色卡/场景图生成中（ComfyUI，逐张 1~3 分钟）…" class="mb8" />
-      <el-alert v-if="detail.status === 'PRODUCTION_RUNNING'" type="success" :closable="false"
-        :title="'分镜成片生产中：profile 已代填 ' + (detail.profilePath || '') + '，台账见 ' + runWatch" class="mb8" />
-    </el-card>
-
-    <!-- 历史 -->
-    <el-card shadow="never">
-      <template #header><b>历史任务</b></template>
-      <el-table :data="history" size="small" @row-click="openHistory">
-        <el-table-column prop="id" label="#" width="60" />
-        <el-table-column prop="title" label="标题" min-width="140" />
-        <el-table-column prop="status" label="状态" width="110" />
-        <el-table-column prop="checkOverall" label="自校验" width="90" />
-        <el-table-column prop="summary" label="摘要" min-width="240" show-overflow-tooltip />
-      </el-table>
-    </el-card>
+    </el-dialog>
   </div>
 </template>
 
@@ -146,6 +243,9 @@ import { novelDirectApi } from '@/api/novelDirect'
 import PageHeader from '@/components/PageHeader.vue'
 import { ElMessage } from 'element-plus'
 
+const activeTab = ref('gen')
+
+// ── 编剧 Tab 状态（原有逻辑）────────────────────────────────
 const title = ref('')
 const novelText = ref('')
 const creating = ref(false)
@@ -159,30 +259,119 @@ const pageSize = 8
 let timer = null
 
 const statusText = computed(() => ({
-  PENDING: '排队中', RUNNING: 'AI 编剧与分镜拆分中', CHECKING: 'prodline 引擎自校验中',
-  ASSETS_RUNNING: '角色卡/场景图生成中', PRODUCTION_RUNNING: '分镜成片生产中',
+  PENDING: '排队中', SCREENPLAY_RUNNING: 'AI 编剧中', SCREENPLAY_DONE: '编剧已就绪，待你确认',
+  STORYBOARD_RUNNING: 'AI 分镜拆分中', RUNNING: 'AI 编剧与分镜拆分中', CHECKING: 'prodline 引擎自校验中',
+  ASSETS_RUNNING: '角色卡/场景图生成中', COMFY_BOOTING: '成片模块启动中（自动继续，勿重复点击）',
+  PRODUCTION_RUNNING: '分镜成片生产中',
 }[task.value?.status] || ''))
 
 const allAssets = computed(() => [
   ...((detail.value?.assets?.cards) || []),
   ...((detail.value?.assets?.scenes) || []),
 ])
-const runWatch = computed(() => 'D:/project/code/prodline-java/runs')
-
-function assetSrc(f) {
-  // 后端文件路径 → 静态预览：走后端文件流（drama-server 静态映射 /assets-preview/**）
-  return '/api/novel-direct/file?path=' + encodeURIComponent(f)
-}
-
+const runWatch = computed(() => 'D:/project/code/ai-drama/ai-drama-backend/drama-server/runs')
 const shots = computed(() => detail.value?.storyboard?.shots || [])
 const pagedShots = computed(() => shots.value.slice((page.value - 1) * pageSize, page.value * pageSize))
 const checkTagType = computed(() => (detail.value?.checkOverall === 'PASS' ? 'success' : 'danger'))
+const events = computed(() => detail.value?.events?.events || [])
+
+function assetSrc(f) {
+  return '/api/novel-direct/file?path=' + encodeURIComponent(f)
+}
+
+// ── 页签一：AI 生成小说 ────────────────────────────────────
+const novelTheme = ref('')
+const novelProvider = ref('local')
+const usingLocal = ref(true)
+const genNoveling = ref(false)
+const genResult = ref(null)
+
+async function onGenNovel() {
+  genNoveling.value = true
+  usingLocal.value = novelProvider.value === 'local'
+  try {
+    const r = await novelDirectApi.generateNovel(novelTheme.value, novelProvider.value === 'cloud' ? 'Qwen/Qwen2.5-72B-Instruct' : '')
+    genResult.value = { title: r.title, novel: r.novel, provider: r.provider, libraryId: r.libraryId }
+    ElMessage.success((r.provider === 'local' ? '本地千问' : '云端') + '已生成《' + r.title + '》，已存入小说库')
+    loadLibrary()
+  } finally {
+    genNoveling.value = false
+  }
+}
+
+/** 生成结果 → 编剧页签（衔接）。 */
+function useResultToAdapt() {
+  if (!genResult.value) return
+  title.value = genResult.value.title || ''
+  novelText.value = genResult.value.novel || ''
+  activeTab.value = 'adapt'
+  ElMessage.success('已带入编剧页签，确认后点「生成编剧」')
+}
+
+// ── 小说库 ─────────────────────────────────────────────────
+const library = ref([])
+const libraryLoading = ref(false)
+const libraryTotal = ref(0)
+const libraryPage = ref({ page: 1, size: 20 })
+const viewDialog = ref(false)
+const viewItem = ref({})
+
+async function loadLibrary() {
+  libraryLoading.value = true
+  try {
+    const r = await novelDirectApi.listLibrary(libraryPage.value.page, libraryPage.value.size)
+    library.value = r.items || []
+    libraryTotal.value = r.total || 0
+  } finally {
+    libraryLoading.value = false
+  }
+}
+
+async function viewLibrary(row) {
+  const d = await novelDirectApi.libraryDetail(row.id)
+  viewItem.value = { ...d, theme: row.theme, createdAt: row.createdAt }
+  viewDialog.value = true
+}
+
+async function useLibraryToAdapt(row) {
+  const d = await novelDirectApi.libraryDetail(row.id)
+  title.value = d.title || ''
+  novelText.value = d.content || ''
+  activeTab.value = 'adapt'
+  ElMessage.success('已加载《' + (d.title || '') + '》，确认后点「生成编剧」')
+}
+
+function useViewedToAdapt() {
+  viewDialog.value = false
+  title.value = viewItem.value.title || ''
+  novelText.value = viewItem.value.content || ''
+  activeTab.value = 'adapt'
+}
+
+async function removeLibrary(row) {
+  await novelDirectApi.deleteLibrary(row.id)
+  ElMessage.success('已删除《' + row.title + '》')
+  loadLibrary()
+}
+
+// ── 编剧流程（原有逻辑）─────────────────────────────────────
+async function onConfirmScreenplay() {
+  confirming.value = true
+  try {
+    await novelDirectApi.screenplayConfirm(task.value.id)
+    ElMessage.success('编剧已确认，进入分镜拆分')
+    poll(task.value.id)
+  } finally {
+    confirming.value = false
+  }
+}
 
 async function onCreate() {
   creating.value = true
   try {
-    const { id } = await novelDirectApi.create({ title: title.value, novelText: novelText.value })
-    ElMessage.success('已提交，开始适配')
+    const { id, title: t } = await novelDirectApi.create({ title: title.value, novelText: novelText.value })
+    if (t && !title.value.trim()) title.value = t
+    ElMessage.success('已提交，AI 编剧中')
     task.value = { id, status: 'PENDING' }
     detail.value = null
     confirmResult.value = null
@@ -199,7 +388,11 @@ async function poll(id) {
     detail.value = d
     task.value = d
     page.value = 1
-    if (!['PENDING', 'RUNNING', 'CHECKING'].includes(d.status)) stopTimer()
+    if (['PENDING', 'SCREENPLAY_RUNNING', 'STORYBOARD_RUNNING', 'CHECKING', 'ASSETS_RUNNING', 'COMFY_BOOTING'].includes(d.status)) {
+      if (!timer) timer = setInterval(() => poll(id), 4000)
+    } else {
+      stopTimer()
+    }
   }, 4000)
 }
 
@@ -222,13 +415,35 @@ async function onConfirm() {
 
 const asseting = ref(false)
 const producing = ref(false)
+const refreshing = ref(false)
+
+async function manualRefresh() {
+  refreshing.value = true
+  try {
+    const d = await novelDirectApi.detail(task.value.id)
+    detail.value = d; task.value = d
+  } finally {
+    refreshing.value = false
+  }
+}
+
+async function onRetryAssets() {
+  confirming.value = true
+  try {
+    await novelDirectApi.generateAssets(task.value.id)
+    ElMessage.success('已重新提交素材生成')
+    poll(task.value.id)
+  } finally {
+    confirming.value = false
+  }
+}
 
 async function onGenAssets() {
   asseting.value = true
   try {
     await novelDirectApi.generateAssets(task.value.id)
-    ElMessage.success('素材生成已启动')
-    poll(task.value.id)   // 轮询覆盖 ASSETS_RUNNING → ASSETS_DONE
+    ElMessage.success('素材生成已启动（ComfyUI 会自动拉起）')
+    poll(task.value.id)
   } finally {
     asseting.value = false
   }
@@ -238,9 +453,10 @@ async function onProduce() {
   producing.value = true
   try {
     const r = await novelDirectApi.produce(task.value.id)
-    ElMessage.success('出片已启动（profile 代填完成，doctor 已过）')
+    ElMessage.success(r.status === 'COMFY_BOOTING' ? '成片模块冷启动中，就绪后自动继续出片' : '出片已启动（doctor 已过）')
     const d = await novelDirectApi.detail(task.value.id)
     detail.value = d; task.value = d
+    if (d.status === 'COMFY_BOOTING') poll(task.value.id)
   } finally {
     producing.value = false
   }
@@ -248,7 +464,6 @@ async function onProduce() {
 
 const uploadingFile = ref('')
 
-/** before-upload：返回 false 阻止 el-upload 默认上传，改走自定义接口。 */
 function onUploadAsset(asset, file) {
   uploadingFile.value = asset.file
   novelDirectApi.upload(task.value.id || detail.value.id, asset.file, file)
@@ -271,7 +486,7 @@ async function loadHistory() {
   history.value = await novelDirectApi.list()
 }
 
-onMounted(() => { loadHistory() })
+onMounted(() => { loadHistory(); loadLibrary() })
 onBeforeUnmount(() => stopTimer())
 </script>
 
@@ -282,5 +497,9 @@ onBeforeUnmount(() => stopTimer())
 .actions { margin-top: 12px; display: flex; align-items: center; gap: 12px; }
 .hint { color: var(--el-text-color-secondary); font-size: 12px; }
 .check-line { line-height: 1.9; }
-.next-steps { text-align: left; font-size: 13px; }
+.asset-name { font-size: 12px; margin-top: 4px; display: flex; align-items: center; gap: 4px; }
+.gen-input-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.gen-input-row .el-input { flex: 1; min-width: 260px; }
+.novel-view { white-space: pre-wrap; line-height: 1.8; max-height: 60vh; overflow: auto; }
+.nd-tabs :deep(.el-tabs__item) { font-size: 15px; }
 </style>

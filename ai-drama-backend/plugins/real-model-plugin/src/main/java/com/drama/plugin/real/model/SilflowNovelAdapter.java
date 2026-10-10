@@ -44,15 +44,25 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
 
     @Override
     public StageResult adapt(StageRequest request, PluginContext ctx) {
+        StageResult sp = adaptScreenplay(request, ctx);
+        Map<String, Object> spPayload = Json.readObject(sp.payloadJson());
+        Map<String, String> upstream = new LinkedHashMap<>(request.upstream());
+        upstream.put(SCREENPLAY_JSON_KEY, Json.write(asMap(spPayload.get("events"))));
+        StageRequest req2 = new StageRequest(request.projectId() + "-sb", request.stage(), request.spec(),
+                upstream, request.episodeNos(), request.reuseAssets());
+        return adaptStoryboard(req2, ctx);
+    }
+
+    @Override
+    public StageResult adaptScreenplay(StageRequest request, PluginContext ctx) {
         String novelText = request.upstream().get(NOVEL_TEXT_KEY);
         if (novelText == null || novelText.isBlank()) {
             throw new IllegalStateException("小说直通缺少正文（upstream[" + NOVEL_TEXT_KEY + "] 为空）");
         }
         String title = request.upstream().getOrDefault(NOVEL_TITLE_KEY, "").trim();
 
-        ctx.progress().report(null, "silflow 小说直通：①事件拆解");
+        ctx.progress().report(null, "silflow 编剧：事件拆解");
 
-        // ── ①事件拆解 ────────────────────────────────────────────────
         String evSystem = """
                 你是短剧改编编剧。请严格按 JSON 输出，不要任何解释：
                 {"novel":"书名","events":[
@@ -69,10 +79,38 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
         if (evRoot == null || !(evRoot.get("events") instanceof List<?> evList) || evList.isEmpty()) {
             throw new IllegalStateException("事件拆解失败：LLM 未产出 events（或为空数组）");
         }
+        String novel = strOr(evRoot, "novel", title.isEmpty() ? "未命名" : title);
 
-        ctx.progress().report(null, "silflow 小说直通：②分镜拆分");
+        Map<String, Object> eventsOut = new LinkedHashMap<>();
+        eventsOut.put("novel", novel);
+        eventsOut.put("events", evRoot.get("events"));
 
-        // ── ②分镜拆分（吃正文+事件，保证溯源）───────────────────────
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("novel", novel);
+        payload.put("events", eventsOut);
+        return StageResult.of(providerId(),
+                "编剧完成：" + novel + "，" + evList.size() + " 个事件（silflow）",
+                Json.write(payload));
+    }
+
+    @Override
+    public StageResult adaptStoryboard(StageRequest request, PluginContext ctx) {
+        String novelText = request.upstream().get(NOVEL_TEXT_KEY);
+        if (novelText == null || novelText.isBlank()) {
+            throw new IllegalStateException("分镜拆分缺少正文（upstream[" + NOVEL_TEXT_KEY + "] 为空）");
+        }
+        String spJson = request.upstream().get(SCREENPLAY_JSON_KEY);
+        if (spJson == null || spJson.isBlank()) {
+            throw new IllegalStateException("分镜拆分缺少编剧产物（upstream[" + SCREENPLAY_JSON_KEY + "] 为空）");
+        }
+        Map<String, Object> evRoot = Json.readObject(spJson);
+        if (evRoot == null || !(evRoot.get("events") instanceof List<?> evList) || evList.isEmpty()) {
+            throw new IllegalStateException("编剧产物无 events，无法分镜");
+        }
+        String title = request.upstream().getOrDefault(NOVEL_TITLE_KEY, "").trim();
+
+        ctx.progress().report(null, "silflow 分镜拆分");
+
         String sbSystem = """
                 你是短剧分镜师。请严格按 JSON 输出，不要任何解释：
                 {"chars":{"角色名":"外貌/年龄/服装锚点描述（40字内，供角色定妆图，一次定死全剧复用）"},
@@ -90,7 +128,7 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
                 6. 开场 3 镜内必须立住钩子；每镜都有明确的戏剧职责。
                 """;
         String sbUser = (title.isEmpty() ? "" : "作品：" + title + "\n")
-                + "事件图谱：\n" + Json.write(evRoot) + "\n\n小说正文：\n" + truncate(novelText, 12000);
+                + "事件图谱（已确认，events 必须从这里引用）：\n" + Json.write(evRoot) + "\n\n小说正文：\n" + truncate(novelText, 12000);
         Map<String, Object> sbRoot = Json.readObject(SilflowLlm.extractJson(SilflowLlm.chat(ctx, sbSystem, sbUser)));
         if (sbRoot == null || !(sbRoot.get("shots") instanceof List<?> shotList) || shotList.isEmpty()) {
             throw new IllegalStateException("分镜拆分失败：LLM 未产出 shots（或为空数组）");
@@ -115,8 +153,13 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
         payload.put("events", eventsOut);
         payload.put("storyboard", storyboardOut);
         return StageResult.of(providerId(),
-                "小说直通：" + evList.size() + " 事件 / " + shotList.size() + " 镜（silflow）",
+                "分镜完成：" + evList.size() + " 事件 / " + shotList.size() + " 镜（silflow）",
                 Json.write(payload));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> asMap(Object v) {
+        return v instanceof Map ? (Map<String, Object>) v : new LinkedHashMap<>();
     }
 
     /** 逐镜补齐门禁硬字段：id/shot_id/frames 缺省兜底，visual/visualBasis 空值补空串。 */

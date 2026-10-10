@@ -28,7 +28,28 @@ public interface NovelAdapter extends ExtensionPoint {
     /** 上游键：作品标题（可空；空则由 LLM 从正文自拟）。 */
     String NOVEL_TITLE_KEY = "NOVEL_TITLE";
 
+    /** 上游键：第一段编剧产物 JSON（adaptStoryboard 的输入，adaptScreenplay 的产出）。 */
+    String SCREENPLAY_JSON_KEY = "SCREENPLAY_JSON";
+
+    /** 一段式：小说 → 事件图谱 + 分镜表（旧入口，两段式齐跑）。 */
     StageResult adapt(StageRequest request, PluginContext ctx);
+
+    /**
+     * 两段式·第一段（编剧）：小说正文 → 事件图谱（不含分镜）。
+     * 产出 payload：{"novel":"书名","events":{…EventGraph schema…}}——给用户确认后再进分镜。
+     */
+    default StageResult adaptScreenplay(StageRequest request, PluginContext ctx) {
+        throw new UnsupportedOperationException("provider 不支持独立编剧阶段：" + providerId());
+    }
+
+    /**
+     * 两段式·第二段（分镜）：小说正文 + 已确认的编剧产物 → 分镜表。
+     * 上游必须带 {@link #NOVEL_TEXT_KEY} 与 {@link #SCREENPLAY_JSON_KEY}；
+     * 产出 payload 与 {@link #adapt} 相同（novel/events/storyboard）。
+     */
+    default StageResult adaptStoryboard(StageRequest request, PluginContext ctx) {
+        throw new UnsupportedOperationException("provider 不支持独立分镜阶段：" + providerId());
+    }
 
     default String providerId() {
         return getClass().getSimpleName();

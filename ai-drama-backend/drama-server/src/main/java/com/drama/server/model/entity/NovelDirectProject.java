@@ -29,13 +29,22 @@ import java.time.Instant;
 public class NovelDirectProject {
 
     public enum Status {
-        PENDING, RUNNING, CHECKING, DONE, FAILED, CONFIRMED,
+        PENDING,
+        /** 第一段：AI 编剧（小说 → 事件图谱/剧情梗概）进行中 */
+        SCREENPLAY_RUNNING,
+        /** 第一段完成：编剧产物待用户确认 */
+        SCREENPLAY_DONE,
+        /** 第二段：分镜拆分（用户确认编剧后）进行中 */
+        STORYBOARD_RUNNING,
+        CHECKING, DONE, FAILED, CONFIRMED,
         /** 素材生成中（角色卡/场景图，ComfyUI） */
         ASSETS_RUNNING,
         /** 素材出完待用户二次确认（验收清单已就绪） */
         ASSETS_DONE,
         /** 素材确认后分镜成片生产中（prodline run） */
         PRODUCTION_RUNNING,
+        /** 成片模块（ComfyUI）冷启动中：就绪后自动继续出片（冷启动 1~3 分钟，勿重复点击） */
+        COMFY_BOOTING,
         /** 成片生产完成 */
         PRODUCTION_DONE,
         /** 成片生产失败 */

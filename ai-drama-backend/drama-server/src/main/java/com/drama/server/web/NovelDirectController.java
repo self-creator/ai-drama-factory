@@ -33,11 +33,28 @@ public class NovelDirectController {
     public record CreateBody(String title, String novelText) {
     }
 
+    /** AI 直出小说：theme 可空（模型自定题材），model 可空（默认千问），同步返回 {title, novel}（30~120 秒）。 */
+    public record GenNovelBody(String theme, String model) {
+    }
+
+    @PostMapping("/generate-novel")
+    public Map<String, Object> generateNovel(@RequestBody GenNovelBody body) {
+        CurrentUser.require();
+        return service.generateNovel(body == null ? null : body.theme(), body == null ? null : body.model());
+    }
+
+    /** 用户确认编剧（触发第二段分镜拆分）。 */
+    @PostMapping("/{id}/screenplay-confirm")
+    public Map<String, Object> screenplayConfirm(@PathVariable Long id) {
+        CurrentUser.require();
+        return service.screenplayConfirm(id);
+    }
+
     @PostMapping
     public Map<String, Object> create(@RequestBody CreateBody body) {
         CurrentUser.require();
         var p = service.create(body.title(), body.novelText());
-        return Map.of("id", p.getId(), "status", p.getStatus().name());
+        return Map.of("id", p.getId(), "title", p.getTitle(), "status", p.getStatus().name());
     }
 
     @GetMapping

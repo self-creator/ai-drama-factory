@@ -43,6 +43,7 @@ public class NovelDirectService {
 
     private final NovelDirectRepo repo;
     private final DramaKernel kernel;
+    private final com.drama.server.repo.NovelLibraryRepo novelLibraryRepo;
 
     /** prodline 引擎模块根目录（Maven 统一管理，胖 jar 在 target/）。 */
     @Value("${drama.prodline.home:D:/project/code/ai-drama/ai-drama-backend/prodline-engine}")
@@ -58,9 +59,11 @@ public class NovelDirectService {
         return t;
     });
 
-    public NovelDirectService(NovelDirectRepo repo, DramaKernel kernel) {
+    public NovelDirectService(NovelDirectRepo repo, DramaKernel kernel,
+                              com.drama.server.repo.NovelLibraryRepo novelLibraryRepo) {
         this.repo = repo;
         this.kernel = kernel;
+        this.novelLibraryRepo = novelLibraryRepo;
     }
 
     /** 创建直通任务并立即返回（适配在后台线程跑，前端轮询 GET /{id}）。 */
@@ -72,39 +75,107 @@ public class NovelDirectService {
             throw new IllegalArgumentException("单次最多 20 万字（一章或几章即可）");
         }
         NovelDirectProject p = new NovelDirectProject();
-        p.setTitle(title == null || title.isBlank() ? "未命名" : title.trim());
+        p.setTitle(title == null || title.isBlank() ? deriveTitle(novelText) : title.trim());
         p.setNovelText(novelText);
         p = repo.save(p);
         final Long id = p.getId();
-        worker.submit(() -> runAdapt(id));
+        worker.submit(() -> runScreenplay(id));
         return p;
     }
 
-    /** 后台适配：LLM 两步生成 → 写临时分镜/事件文件 → prodline check 自校验 → 落库。 */
-    void runAdapt(Long id) {
+    private static final String TITLE_SYS =
+            "你是短剧编辑。根据给出的小说片段起一个不超过12字的标题，只输出标题文字，不要书名号、引号和任何解释。";
+
+    /**
+     * 标题为空时自动起名：① 抠小说开头的《…》；② 抠不到调 LLM 快速起标题（本地优先、云端兜底）；
+     * ③ 都失败回落「未命名」。同步执行（本地约 10 秒 / 云端 2~5 秒，在 create 60 秒超时内）。
+     */
+    private String deriveTitle(String novelText) {
+        try {
+            var m = java.util.regex.Pattern.compile("《(.+?)》").matcher(novelText);
+            if (m.find()) return sanitizeTitle(m.group(1));
+            String excerpt = novelText.substring(0, Math.min(novelText.length(), 600));
+            if (!"cloud".equalsIgnoreCase(llmProvider)) {
+                try {
+                    return sanitizeTitle(String.valueOf(callLocalLlm(TITLE_SYS, excerpt).get("novel")));
+                } catch (java.io.IOException e) {
+                    // 本地 llama-server 未启动/不可达 → 云端
+                }
+            }
+            if (silflowKey != null && !silflowKey.isBlank()) {
+                return sanitizeTitle(String.valueOf(callCloudLlm(TITLE_SYS, excerpt, null).get("novel")));
+            }
+        } catch (Exception ignore) {
+            // 起标题失败不阻塞建任务
+        }
+        return "未命名";
+    }
+
+    /** 标题清洗：去书名号/引号/换行、替换非法文件名字符、限长 24。 */
+    private String sanitizeTitle(String s) {
+        if (s == null) return "未命名";
+        String t = s.replace("《", "").replace("》", "")
+                .replaceAll("[\\\\/:*?\"<>|\\r\\n]", "").trim();
+        if (t.isBlank()) return "未命名";
+        return t.length() > 24 ? t.substring(0, 24) : t;
+    }
+
+    /** 后台第一段·编剧：小说正文 → 事件图谱（无分镜），完成后 SCREENPLAY_DONE 等用户确认。 */    void runScreenplay(Long id) {
         NovelDirectProject p = repo.findById(id).orElse(null);
         if (p == null) return;
-        p.setStatus(NovelDirectProject.Status.RUNNING);
+        p.setStatus(NovelDirectProject.Status.SCREENPLAY_RUNNING);
         repo.save(p);
         try {
             NovelAdapter adapter = (NovelAdapter) kernel.requireActive(Capability.NOVEL_ADAPTER, null);
-            Map<String, String> upstream = new LinkedHashMap<>();
-            upstream.put(NovelAdapter.NOVEL_TEXT_KEY, p.getNovelText());
-            upstream.put(NovelAdapter.NOVEL_TITLE_KEY, p.getTitle());
-            StageRequest req = new StageRequest("novel-" + id, "NOVEL_DIRECT", null,
-                    upstream, List.of(), false);
-            StageResult r = adapter.adapt(req,
+            StageResult r = adapter.adaptScreenplay(novelRequest(p),
                     new com.drama.server.pipeline.HostPluginContext(
                             "novel-direct", mediaRoot(), com.drama.plugin.api.ProgressReporter.NOOP));
             p.setProviderId(r.providerId());
             p.setSummary(r.summary());
             p.setPayloadJson(r.payloadJson());
-
             Map<String, Object> payload = Json.readObject(r.payloadJson());
-            Map<String, Object> events = asMap(payload.get("events"));
-            Map<String, Object> storyboard = asMap(payload.get("storyboard"));
-            p.setEventsJson(Json.write(events));
-            p.setStoryboardJson(Json.write(storyboard));
+            p.setEventsJson(Json.write(asMap(payload.get("events"))));
+            p.setStatus(NovelDirectProject.Status.SCREENPLAY_DONE);
+            repo.save(p);
+        } catch (Exception e) {
+            log.error("[novel-direct] 编剧失败 id={}", id, e);
+            markFailed(p, "编剧：" + e.getMessage());
+        }
+    }
+
+    /** 用户确认编剧（第二道确认门的前置）：触发分镜拆分。 */
+    public Map<String, Object> screenplayConfirm(Long id) {
+        NovelDirectProject p = must(id);
+        if (p.getStatus() != NovelDirectProject.Status.SCREENPLAY_DONE) {
+            throw new IllegalStateException("编剧未完成或已确认（status=" + p.getStatus() + "）");
+        }
+        p.setStatus(NovelDirectProject.Status.STORYBOARD_RUNNING);
+        repo.save(p);
+        worker.submit(() -> runStoryboard(id));
+        return Map.of("id", id, "status", "STORYBOARD_RUNNING");
+    }
+
+    /** 后台第二段·分镜：小说正文 + 已确认编剧 → 分镜表 → prodline check 自校验 → DONE。 */
+    void runStoryboard(Long id) {
+        NovelDirectProject p = repo.findById(id).orElse(null);
+        if (p == null) return;
+        try {
+            NovelAdapter adapter = (NovelAdapter) kernel.requireActive(Capability.NOVEL_ADAPTER, null);
+            Map<String, String> upstream = new LinkedHashMap<>();
+            upstream.put(NovelAdapter.NOVEL_TEXT_KEY, p.getNovelText());
+            upstream.put(NovelAdapter.NOVEL_TITLE_KEY, p.getTitle());
+            upstream.put(NovelAdapter.SCREENPLAY_JSON_KEY, p.getEventsJson());
+            StageRequest req = new StageRequest("novel-sb-" + id, "NOVEL_DIRECT", null,
+                    upstream, List.of(), false);
+            StageResult r = adapter.adaptStoryboard(req,
+                    new com.drama.server.pipeline.HostPluginContext(
+                            "novel-direct", mediaRoot(), com.drama.plugin.api.ProgressReporter.NOOP));
+            p.setProviderId(r.providerId());
+            p.setSummary(r.summary());
+            p.setPayloadJson(r.payloadJson());
+            Map<String, Object> payload = Json.readObject(r.payloadJson());
+            p.setEventsJson(Json.write(asMap(payload.get("events"))));
+            p.setStoryboardJson(Json.write(asMap(payload.get("storyboard"))));
 
             // 自校验：把两份 JSON 写进临时目录，调 prodline check CLI
             p.setStatus(NovelDirectProject.Status.CHECKING);
@@ -121,14 +192,30 @@ public class NovelDirectService {
             p.setStatus(NovelDirectProject.Status.DONE);
             repo.save(p);
         } catch (Exception e) {
-            log.error("[novel-direct] 适配失败 id={}", id, e);
+            log.error("[novel-direct] 分镜失败 id={}", id, e);
             p = repo.findById(id).orElse(p);
             if (p != null) {
-                p.setStatus(NovelDirectProject.Status.FAILED);
-                p.setErrorMsg(truncate(String.valueOf(e.getMessage()), 990));
+                p.setStatus(NovelDirectProject.Status.SCREENPLAY_DONE);
+                p.setErrorMsg("分镜拆分：" + truncate(String.valueOf(e.getMessage()), 900));
                 repo.save(p);
             }
         }
+    }
+
+    /** 统一构造适配上游请求。 */
+    private StageRequest novelRequest(NovelDirectProject p) {
+        Map<String, String> upstream = new LinkedHashMap<>();
+        upstream.put(NovelAdapter.NOVEL_TEXT_KEY, p.getNovelText());
+        upstream.put(NovelAdapter.NOVEL_TITLE_KEY, p.getTitle());
+        return new StageRequest("novel-" + p.getId(), "NOVEL_DIRECT", null,
+                upstream, List.of(), false);
+    }
+
+    private void markFailed(NovelDirectProject p, String msg) {
+        NovelDirectProject fresh = repo.findById(p.getId()).orElse(p);
+        fresh.setStatus(NovelDirectProject.Status.FAILED);
+        fresh.setErrorMsg(truncate(msg, 990));
+        repo.save(fresh);
     }
 
     /** 调 prodline check CLI（creative 预设），输出 JSON 解析后返回。 */
@@ -201,6 +288,7 @@ public class NovelDirectService {
     public Map<String, Object> detail(Long id) {
         NovelDirectProject p = repo.findById(id).orElseThrow(
                 () -> new IllegalArgumentException("任务不存在: " + id));
+        maybeFreeAfterProduction(p);
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("id", p.getId());
         view.put("title", p.getTitle());
@@ -263,6 +351,235 @@ public class NovelDirectService {
         return projectsRoot + "/_media";
     }
 
+    // ════════════════════════════ 千问直出小说（生成 → 展示 → 一键进编剧分镜） ════════════════════════════
+
+    @Value("${drama.model.silflow.api-key:}")
+    private String silflowKey;
+
+    /** 小说生成模型（可配置，默认千问）：drama.model.silflow.llm 或请求级 model 覆盖。 */
+    @Value("${drama.model.silflow.llm:Qwen/Qwen2.5-72B-Instruct}")
+    private String defaultNovelModel;
+
+    /** 大模型提供方：local=本机 llama.cpp（默认），cloud=硅基流动。local 不可达时自动回落 cloud。 */
+    @Value("${drama.model.llm.provider:local}")
+    private String llmProvider;
+
+    /** 本机 llama-server 地址（Qwen3.8-27B GGUF）。未运行时自动拉起。 */
+    @Value("${drama.model.llm.local.url:http://127.0.0.1:8081}")
+    private String localLlmUrl;
+
+    /** 本机 llama-server 可执行文件与模型（自动拉起用；手动场景仍可用 start_llama_server.bat）。 */
+    @Value("${drama.model.llm.local.exe:D:/soft/llama.cpp/llama-server.exe}")
+    private String localLlmExe;
+
+    @Value("${drama.model.llm.local.model:D:/soft/ComfyUI/models/LLM/QQZ2026/Qwen3.8-27B-ZeroRefusal-UD-IQ4_XS-MTP-GGUF/Qwen3.8-27B-ZeroRefusal-UD-IQ4_XS-V3-Final-MTP.gguf}")
+    private String localLlmModel;
+
+    /**
+     * 用 AI 生成一篇短剧小说：主题/梗概可为空（模型自定题材），model 可空（用配置默认=千问）。
+     * 默认走本机 llama.cpp（Qwen3.8-27B，慢但免费：2800 字约 30~50 分钟）；
+     * 本机服务未启动/不可达时自动回落云端硅基流动（约 1~2 分钟）。
+     * 同步返回，返回体带 provider 字段标注实际用了哪个。
+     */
+    public Map<String, Object> generateNovel(String theme, String model) {
+        String system = "你是资深短剧小说作者。根据用户给的主题或梗概，直接输出一篇完整的短篇小说正文，"
+                + "要求：1500~3000 字；强戏剧冲突、有对白、有反转和悬念钩子，人物不超过 4 个且性格鲜明，"
+                + "场景集中适合短剧改编。第一行用《xxx》给出标题，之后直接是正文，不要任何解释性文字。";
+        String user = (theme == null || theme.isBlank()) ? "题材自定，写一个有爽感的短剧小说。" : theme;
+
+        // 本地优先（除非显式配置 provider=cloud 或请求级 model 指定了云端模型名）
+        // finally 里把自动拉起的 llama-server 停掉：写作显存用完即释放（出图/出片用）
+        String provider = llmProvider == null ? "local" : llmProvider.trim().toLowerCase();
+        if (!"cloud".equals(provider) && (model == null || model.isBlank())) {
+            try {
+                Map<String, Object> out = callLocalLlm(system, user);
+                out.put("provider", "local");
+                return saveToLibrary(out, theme);
+            } catch (Exception e) {
+                // 本地未启动且自动拉起失败 / 推理失败 → 回落云端
+                System.out.println("[generateNovel] 本地千问不可用（" + e.getMessage() + "），回落云端硅基流动");
+            } finally {
+                shutdownLocalLlm();
+            }
+        }
+        Map<String, Object> out = callCloudLlm(system, user, model);
+        out.put("provider", "cloud");
+        return saveToLibrary(out, theme);
+    }
+
+    /** AI 生成的小说自动入小说库（失败不阻塞返回，只是少了一条可复用记录）。 */
+    private Map<String, Object> saveToLibrary(Map<String, Object> out, String theme) {
+        try {
+            com.drama.server.model.entity.NovelLibraryItem lib = new com.drama.server.model.entity.NovelLibraryItem();
+            lib.setTitle(String.valueOf(out.get("title")));
+            lib.setContent(String.valueOf(out.get("novel")));
+            lib.setTheme(theme);
+            lib.setProvider(String.valueOf(out.get("provider")));
+            lib = novelLibraryRepo.save(lib);
+            out.put("libraryId", lib.getId());
+        } catch (Exception e) {
+            System.out.println("[generateNovel] 小说入库失败（不影响返回）：" + e.getMessage());
+        }
+        return out;
+    }
+
+    /** 本地 llama-server 健康检查（秒级返回，不会阻塞）。 */
+    private boolean localLlmAlive() {
+        try {
+            java.net.http.HttpClient c = java.net.http.HttpClient.newBuilder()
+                    .connectTimeout(java.time.Duration.ofMillis(800)).build();
+            java.net.http.HttpRequest r = java.net.http.HttpRequest.newBuilder(
+                    java.net.URI.create(localLlmUrl + "/health")).timeout(java.time.Duration.ofSeconds(2)).GET().build();
+            return c.send(r, java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode() == 200;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * 确保本地 llama-server 在跑：没跑就按空闲显存自动拉起（层数控表：≥10.5G→28 / ≥8.5G→22 /
+     * ≥6.5G→16 / ≥4.5G→8 / 更低→纯 CPU，与 start_llama_server.bat 同源），模型 13GB 加载约
+     * 20~60 秒，最多等 3 分钟。并发请求只拉起一次（synchronized + 二次检查）。
+     */
+    private void ensureLocalLlm() {
+        if (localLlmAlive()) return;
+        synchronized (this) {
+            if (localLlmAlive()) return;
+            try {
+                int freeMb = 0;
+                Process q = new ProcessBuilder("nvidia-smi", "--query-gpu=memory.free",
+                        "--format=csv,noheader,nounits").start();
+                String out = new String(q.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+                q.waitFor();
+                if (!out.isBlank()) {
+                    try { freeMb = Integer.parseInt(out.split("\\D+")[0]); } catch (Exception ignore) { }
+                }
+                int ngl = freeMb >= 10752 ? 28 : freeMb >= 8704 ? 22 : freeMb >= 6656 ? 16 : freeMb >= 4608 ? 8 : 0;
+                String port = String.valueOf(java.net.URI.create(localLlmUrl).getPort());
+                Path log = Path.of(System.getProperty("java.io.tmpdir"), "llama-server-auto.log");
+                ProcessBuilder pb = new ProcessBuilder(localLlmExe, "-m", localLlmModel,
+                        "-ngl", String.valueOf(ngl), "-c", "8192", "-t", "12",
+                        "--host", "127.0.0.1", "--port", port, "--no-reasoning-preserve");
+                pb.redirectOutput(log.toFile()).redirectErrorStream(true);
+                localLlmProc = pb.start();   // 不 waitFor：服务进程独立存活，server 重启不影响它
+                for (int i = 0; i < 60; i++) {
+                    Thread.sleep(3000);
+                    if (localLlmAlive()) {
+                        System.out.println("[generateNovel] 本地 llama-server 已自动拉起（ngl=" + ngl + "，空闲显存 " + freeMb + "MiB）");
+                        return;
+                    }
+                }
+                throw new IllegalStateException("本地 llama-server 启动超时（180 秒），请看 " + log);
+            } catch (IllegalStateException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new IllegalStateException("本地 llama-server 自动拉起失败：" + e.getMessage(), e);
+            }
+        }
+    }
+
+    /** 本服务拉起过的 llama-server 进程句柄（用于生成完自动释放 GPU 显存）。 */
+    private volatile Process localLlmProc = null;
+
+    /** 停掉本服务拉起的 llama-server，释放写作占用的显存（出图/出片前与生成完成后调用）。 */
+    private void shutdownLocalLlm() {
+        Process proc = localLlmProc;
+        localLlmProc = null;
+        if (proc == null || !proc.isAlive()) return;
+        try {
+            proc.destroy();
+            if (!proc.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)) {
+                proc.destroyForcibly();
+            }
+            System.out.println("[gpu] llama-server 已自动停止，写作显存已释放");
+        } catch (Exception e) {
+            proc.destroyForcibly();
+        }
+    }
+
+    /** 本机 llama.cpp /completion + 手拼 ChatML（空 think 块关深度思考，见 local-qwen-novel skill 坑 2）。 */
+    private Map<String, Object> callLocalLlm(String system, String user) throws java.io.IOException {
+        ensureLocalLlm();
+        String prompt = "<|im_start|>system\n" + system + "<|im_end|>\n"
+                + "<|im_start|>user\n" + user + "<|im_end|>\n"
+                + "<|im_start|>assistant\n<think>\n\n</think>\n\n";
+        String body = Json.write(Map.of(
+                "prompt", prompt,
+                "n_predict", -1,
+                "temperature", 0.85, "top_p", 0.85, "top_k", 40, "repeat_penalty", 1.08,
+                "cache_prompt", true,
+                "stop", List.of("<|im_end|>", "<|im_start|>")));
+        java.net.http.HttpClient client = java.net.http.HttpClient.newBuilder()
+                .connectTimeout(java.time.Duration.ofSeconds(5)).build();
+        java.net.http.HttpRequest req = java.net.http.HttpRequest.newBuilder(
+                java.net.URI.create(localLlmUrl + "/completion"))
+                .header("Content-Type", "application/json")
+                .timeout(java.time.Duration.ofMinutes(90))
+                .POST(java.net.http.HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8)).build();
+        java.net.http.HttpResponse<String> resp;
+        try {
+            resp = client.send(req, java.net.http.HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        } catch (java.lang.InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new java.io.IOException("本地推理调用被中断", e);
+        }
+        if (resp.statusCode() / 100 != 2) {
+            throw new java.io.IOException("本地推理 HTTP " + resp.statusCode() + "：" + truncate(resp.body(), 200));
+        }
+        Map<String, Object> root = Json.readObject(resp.body());
+        String novel = String.valueOf(root.get("content"));
+        if (novel.isBlank()) throw new java.io.IOException("本地推理返回空内容");
+        return extractTitleAndNovel(novel, null);
+    }
+
+    /** 云端硅基流动 /v1/chat/completions（原实现）。 */
+    private Map<String, Object> callCloudLlm(String system, String user, String model) {
+        if (silflowKey == null || silflowKey.isBlank()) {
+            throw new IllegalStateException("未配置大模型 API Key（drama.model.silflow.api-key）");
+        }
+        String llm = (model == null || model.isBlank()) ? defaultNovelModel : model.trim();
+        try {
+            java.net.http.HttpClient client = java.net.http.HttpClient.newBuilder()
+                    .connectTimeout(java.time.Duration.ofSeconds(20)).build();
+            String body = Json.write(Map.of(
+                    "model", llm,
+                    "messages", List.of(
+                            Map.of("role", "system", "content", system),
+                            Map.of("role", "user", "content", user)),
+                    "temperature", 0.8, "stream", false));
+            java.net.http.HttpRequest req = java.net.http.HttpRequest.newBuilder(
+                    java.net.URI.create("https://api.siliconflow.cn/v1/chat/completions"))
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", "Bearer " + silflowKey)
+                    .timeout(java.time.Duration.ofMinutes(5))
+                    .POST(java.net.http.HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8)).build();
+            java.net.http.HttpResponse<String> resp =
+                    client.send(req, java.net.http.HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (resp.statusCode() / 100 != 2) {
+                throw new IllegalStateException("大模型调用失败 HTTP " + resp.statusCode() + "：" + truncate(resp.body(), 200));
+            }
+            Map<String, Object> root = Json.readObject(resp.body());
+            Object content = ((Map<?, ?>) ((List<?>) root.get("choices")).get(0));
+            content = ((Map<?, ?>) content).get("message");
+            String novel = String.valueOf(((Map<?, ?>) content).get("content"));
+            if (novel.isBlank()) throw new IllegalStateException("大模型返回空内容");
+            return extractTitleAndNovel(novel, null);
+        } catch (java.io.IOException | java.lang.InterruptedException e) {
+            throw new IllegalStateException("大模型调用异常：" + e.getMessage(), e);
+        }
+    }
+
+    /** 《标题》提取 + 返回体组装。 */
+    private Map<String, Object> extractTitleAndNovel(String novel, String fallbackTitle) {
+        String t = null;
+        var m = java.util.regex.Pattern.compile("《(.+?)》").matcher(novel);
+        if (m.find()) t = m.group(1);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("title", t != null ? t : (fallbackTitle != null ? fallbackTitle : "千问小说"));
+        out.put("novel", novel);
+        return out;
+    }
+
     // ════════════════════════════ 二道门：素材生成 → 验收 → 代填出片 ════════════════════════════
 
     @Value("${drama.comfy.url:http://127.0.0.1:8188}")
@@ -280,7 +597,7 @@ public class NovelDirectService {
     /** 分镜确认（一道门）后的素材生成：初始化项目目录 + 逐角色/逐场景出图 + 自校验清单。 */
     public Map<String, Object> generateAssets(Long id) {
         NovelDirectProject p = must(id);
-        if (p.getStatus() != NovelDirectProject.Status.CONFIRMED) {
+        if (p.getStatus() != NovelDirectProject.Status.CONFIRMED && p.getStatus() != NovelDirectProject.Status.FAILED) {
             throw new IllegalStateException("请先完成分镜确认（status=" + p.getStatus() + "）");
         }
         worker.submit(() -> runAssets(id));
@@ -400,6 +717,47 @@ public class NovelDirectService {
         if (p.getStatus() != NovelDirectProject.Status.ASSETS_DONE) {
             throw new IllegalStateException("请先完成素材验收（status=" + p.getStatus() + "）");
         }
+        // ComfyUI 未跑时不阻塞 HTTP（冷启动 1~3 分钟会超前端 60s 超时）：
+        // 转 COMFY_BOOTING 异步拉起，就绪后自动继续 produce 全流程。
+        if (!comfyAlive()) {
+            p.setStatus(NovelDirectProject.Status.COMFY_BOOTING);
+            repo.save(p);
+            prodlineWorkers.submit(() -> {
+                try {
+                    ensureComfy();
+                    doProduce(id);
+                } catch (Exception e) {
+                    log.error("[novel-direct] 出片启动失败 id={}", id, e);
+                    NovelDirectProject q = repo.findById(id).orElse(null);
+                    if (q != null) {
+                        q.setStatus(NovelDirectProject.Status.ASSETS_DONE);
+                        q.setErrorMsg("成片模块启动失败：" + truncate(String.valueOf(e.getMessage()), 900));
+                        repo.save(q);
+                    }
+                }
+            });
+            return Map.of("id", id, "status", "COMFY_BOOTING");
+        }
+        return doProduce(id);
+    }
+
+    /** ComfyUI 探活（秒级）。 */
+    private boolean comfyAlive() {
+        try {
+            java.net.http.HttpRequest req = java.net.http.HttpRequest.newBuilder(
+                    java.net.URI.create(comfyUrl + "/system_stats")).timeout(java.time.Duration.ofSeconds(3)).GET().build();
+            return java.net.http.HttpClient.newHttpClient().send(req, java.net.http.HttpResponse.BodyHandlers.discarding()).statusCode() == 200;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private Map<String, Object> doProduce(Long id) {
+        NovelDirectProject p = must(id);
+        if (p.getStatus() != NovelDirectProject.Status.ASSETS_DONE
+                && p.getStatus() != NovelDirectProject.Status.COMFY_BOOTING) {
+            throw new IllegalStateException("请先完成素材验收（status=" + p.getStatus() + "）");
+        }
         try {
             Map<String, Object> asset = Json.readObject(p.getAssetJson());
             if (!"PASS".equals(asset.get("overall"))) {
@@ -453,8 +811,29 @@ public class NovelDirectService {
             paths.put("archiveAudioName", slug + "_混音.m4a");
             paths.put("archiveVideoName", slug + "_交付成片_字幕版.mp4");
             paths.put("ncnnModel", "D:/soft/Real-ESRGAN/models/realesr-animevideov3-x3.param");
-            // 人工验收门（gates.approval）：run 会在这里停下等用户在文件里勾完项
-            paths.put("reviewFile", delivery.resolve("人工验收.md").toString().replace('\\', '/'));
+            // 人工验收门（gates.approval）：run 会在这里停下等用户在文件里勾完项。
+            // doctor fail-closed 要求该文件必须存在，否则 confirm 直接 409（2026-10-10 实踩：重建后漏预建）
+            Path reviewFile = delivery.resolve("人工验收.md");
+            if (Files.notExists(reviewFile)) {
+                Files.writeString(reviewFile, """
+                        {
+                          "state": "PENDING",
+                          "reviewer": "",
+                          "subjectSha256": "",
+                          "subject": "（成片出来后由系统/用户填 expectedFinal 路径）",
+                          "reviewedAt": "",
+                          "notes": "人工验收单（JSON）。run 跑到 review 门禁时会停下等这份单：①看完成片后把 state 改为 APPROVED；②reviewer 填你的名字；③把 subjectSha256 换成成片的 SHA-256（certutil -hashfile <成片> SHA256）；④checklist 五项逐项确认后改为 true。成片一旦重新生成，旧验收单自动作废。",
+                          "checklist": {
+                            "剧情与分镜一致": false,
+                            "无穿帮伪字": false,
+                            "节奏达标": false,
+                            "台词与口型对齐": false,
+                            "合规通过": false
+                          }
+                        }
+                        """, StandardCharsets.UTF_8);
+            }
+            paths.put("reviewFile", reviewFile.toString().replace('\\', '/'));
             paths.put("clipPrefix", slug + "_s");
             Map<String, Object> flow = (Map<String, Object>) profile.get("flow");
             Map<String, Object> gen = (Map<String, Object>) flow.get("args");
@@ -509,7 +888,7 @@ public class NovelDirectService {
         }
     }
 
-    /** ComfyUI 探活；未跑则按内存三件套启动（绝不杀已有实例）。 */
+    /** ComfyUI 探活；未跑则先停写作用的 llama-server 腾显存（两者 GPU 互斥），再按内存三件套启动。 */
     private void ensureComfy() throws Exception {
         try {
             java.net.http.HttpRequest req = java.net.http.HttpRequest.newBuilder(
@@ -519,6 +898,7 @@ public class NovelDirectService {
         } catch (Exception ignore) {
             // 未跑 → 拉起
         }
+        shutdownLocalLlm();   // 写作与出图/出片 GPU 互斥：先放写作显存
         log.info("[novel-direct] ComfyUI 未运行，按三件套拉起（--disable-mmap --disable-fast-disk --high-ram）");
         Path log = Path.of(comfyHome, "_comfyui_noveldirect.log");
         ProcessBuilder pb = new ProcessBuilder(Path.of(comfyHome, "venv", "Scripts", "python.exe").toString(),
@@ -583,6 +963,23 @@ public class NovelDirectService {
                 if (status instanceof Map<?, ?> st && "error".equals(String.valueOf(((Map<?, ?>) st).get("status_str")))) {
                     throw new IllegalStateException("ComfyUI 执行出错（prompt_id=" + pid + "）");
                 }
+            } else {
+                // 不在 history 也不在 queue → 任务被中断/清除（服务重启、队列清理等），立即失败不再空转
+                Map<String, Object> q = Json.readObject(client.send(java.net.http.HttpRequest.newBuilder(
+                        java.net.URI.create(comfyUrl + "/queue")).GET().build(),
+                        java.net.http.HttpResponse.BodyHandlers.ofString()).body());
+                boolean inQueue = false;
+                for (String key : List.of("queue_running", "queue_pending")) {
+                    if (q != null && q.get(key) instanceof List<?> arr) {
+                        for (Object o : arr) {
+                            if (o instanceof List<?> item && item.size() > 1 && pid.equals(String.valueOf(item.get(1)))) {
+                                inQueue = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!inQueue) throw new IllegalStateException("ComfyUI 任务被中断或清除（prompt_id=" + pid + "），请重试生成");
             }
         }
         throw new IllegalStateException("ComfyUI 生成超时（10 分钟，prompt_id=" + pid + "）");
@@ -693,6 +1090,18 @@ public class NovelDirectService {
         }
     }
 
+
+    private final java.util.Set<Long> freedAfterProduction = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** detail 时若出片已完结（无论成败），顺手让 ComfyUI 卸模型还显存（只做一次，失败静默）。 */
+    private void maybeFreeAfterProduction(NovelDirectProject p) {
+        if (p == null || p.getId() == null) return;
+        if ((p.getStatus() == NovelDirectProject.Status.PRODUCTION_DONE
+                || p.getStatus() == NovelDirectProject.Status.PRODUCTION_FAILED)
+                && freedAfterProduction.add(p.getId())) {
+            freeComfyModels();
+        }
+    }
 
     private static String jsonEscape(String s) {
         return s.replace("\\", "\\\\").replace("\"", "\\\"");
