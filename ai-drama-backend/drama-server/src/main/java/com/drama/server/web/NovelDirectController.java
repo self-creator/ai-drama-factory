@@ -72,6 +72,15 @@ public class NovelDirectController {
         return service.produce(id);
     }
 
+    /** 二道门：素材不满意可直接上传替换（target=验收清单里的 file 路径）。 */
+    @PostMapping(value = "/{id}/upload", consumes = "multipart/form-data")
+    public Map<String, Object> upload(@PathVariable Long id,
+                                      @org.springframework.web.bind.annotation.RequestParam("file") org.springframework.web.multipart.MultipartFile file,
+                                      @org.springframework.web.bind.annotation.RequestParam("target") String target) throws java.io.IOException {
+        CurrentUser.require();
+        return service.uploadAsset(id, target, file.getBytes(), file.getOriginalFilename());
+    }
+
     /** 素材图片预览（projectsRoot 白名单内；<img> 标签带不了 Bearer，不走 require，白名单在 service 层）。 */
     @GetMapping(value = "/file", produces = "image/png")
     public byte[] file(@RequestParam String path) {

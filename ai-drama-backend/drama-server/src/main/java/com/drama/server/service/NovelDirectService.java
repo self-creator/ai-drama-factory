@@ -428,12 +428,33 @@ public class NovelDirectService {
             paths.put("charCardDir", pd.resolve("charCards").toString().replace('\\', '/'));
             paths.put("sceneLibDir", root.resolve("场景库").toString().replace('\\', '/'));
             paths.put("charRefsDir", comfyInput + "/ND" + id + "_refs");
-            paths.put("h3Template", copyTemplate(pd, "h3native_template.json"));
-            paths.put("edl", writeEdl(pd, p.getStoryboardJson(), slug));
+            paths.put("h3Template", copyTemplate(pd, "h3native_template.json").toString().replace('\\', '/'));
+            paths.put("edl", writeEdl(pd, p.getStoryboardJson(), slug).toString().replace('\\', '/'));
             paths.put("mixAudioScript", copyTemplate(pd, "_mix_audio_from_edl.py"));
             paths.put("qcScript", copyTemplate(pd, "_qc_frames.py"));
             paths.put("comfyOutputDir", comfyOutput.replace('\\', '/'));
             paths.put("clipsDir", comfyOutput + "/" + comfyOutName);
+            paths.put("upscaleProvider", "comfy");
+            // 超分阶段 UPSCALE_BIN 引用（flows/novel-adapt.v1.json），provider=comfy 时一般不用，但缺键会在占位符解析期直接炸
+            paths.put("ncnnBin", "D:/soft/Real-ESRGAN/realesrgan-ncnn-vulkan.exe");
+            paths.put("upscalePluginsDir", "D:/project/code/prodline-capability/plugins/upscale");
+            paths.put("gateScript", "D:/project/code/prodline-capability/plugins/qc-gate/gate_lipsync.py");
+            paths.put("gatePython", "D:/soft/LatentSync/.venv/Scripts/python.exe");
+            paths.put("expectResolution", "1080x1920");
+            paths.put("clipSuffix", "_00001.mp4");
+            paths.put("audioSuffix", "_00001-audio.mp4");
+            // flow 缺口键（novel-adapt.v1 引用但模板未带，缺一个就解析期炸）：
+            Path audioOut = delivery.resolve("交付_音频");
+            Path finalOut = delivery.resolve("交付_成片");
+            Files.createDirectories(audioOut);
+            Files.createDirectories(finalOut);
+            paths.put("audioOutDir", audioOut.toString().replace('\\', '/'));
+            paths.put("finalOutDir", finalOut.toString().replace('\\', '/'));
+            paths.put("archiveAudioName", slug + "_混音.m4a");
+            paths.put("archiveVideoName", slug + "_交付成片_字幕版.mp4");
+            paths.put("ncnnModel", "D:/soft/Real-ESRGAN/models/realesr-animevideov3-x3.param");
+            // 人工验收门（gates.approval）：run 会在这里停下等用户在文件里勾完项
+            paths.put("reviewFile", delivery.resolve("人工验收.md").toString().replace('\\', '/'));
             paths.put("clipPrefix", slug + "_s");
             Map<String, Object> flow = (Map<String, Object>) profile.get("flow");
             Map<String, Object> gen = (Map<String, Object>) flow.get("args");
@@ -454,13 +475,17 @@ public class NovelDirectService {
             paths.put("subtitleTimeline", delivery.resolve(slug + "_subtitle_timeline.json").toString().replace('\\', '/'));
             paths.put("subtitleSrt", delivery.resolve(slug + "_subtitle.srt").toString().replace('\\', '/'));
             paths.put("expectedFinalSubtitled", delivery.resolve(slug + "_交付版_1080_字幕版.mp4").toString().replace('\\', '/'));
+            // run 产物清单：doctor 对这些报 PENDING 不计入不健康（开跑前不存在是预期）
+            paths.put("_outputs", List.of("clipsDir", "qcJson", "mixedAudio", "assembledRaw", "assembledSr",
+                    "expectedFinal", "acceptJson", "acceptMd", "subtitleTimeline", "subtitleSrt",
+                    "expectedFinalSubtitled"));
 
             Path profilePath = pd.resolve("prodline-noveldirect.json");
             Files.writeString(profilePath, Json.write(profile), StandardCharsets.UTF_8);
             p.setProfilePath(profilePath.toString());
 
             // ── doctor 体检过了才准跑（fail-closed）───────────────────
-            int doctor = runCmd(20, profilePath.toString(), "doctor", "--profile");
+            int doctor = runCmd(20, "doctor", "--profile", profilePath.toString());
             if (doctor != 0) {
                 throw new IllegalStateException("prodline doctor 未过（exit=" + doctor + "），请看服务端日志/验收清单");
             }
@@ -607,6 +632,67 @@ public class NovelDirectService {
         if (!Files.isRegularFile(f)) throw new IllegalArgumentException("文件不存在");
         return f;
     }
+
+    /**
+     * 二道门素材替换上传：用户对验收清单里的某张图不满意时，直接传自己的图覆盖。
+     *
+     * <p>安全约束与 previewFile 同源（projectsRoot 白名单 + 只允许覆盖已存在的素材文件 +
+     * 只收 png/jpg）。若覆盖的是角色卡，同步刷新 ComfyUI 参考图目录，保证后续
+     * produce 出片用到的 refMap 指向的是替换后的图。
+     */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> uploadAsset(Long id, String targetFile, byte[] bytes, String filename) {
+        NovelDirectProject p = must(id);
+        if (p.getStatus() != NovelDirectProject.Status.ASSETS_DONE) {
+            throw new IllegalStateException("当前状态（" + p.getStatus() + "）不允许替换素材，仅素材验收阶段可替换");
+        }
+        if (bytes == null || bytes.length == 0) throw new IllegalArgumentException("上传内容为空");
+        Path root = Path.of(projectsRoot).toAbsolutePath().normalize();
+        Path target = Path.of(targetFile).toAbsolutePath().normalize();
+        if (!target.startsWith(root)) throw new IllegalArgumentException("越界路径，仅允许覆盖项目产物目录内的素材");
+        if (!Files.isRegularFile(target)) throw new IllegalArgumentException("只允许覆盖验收清单里已有的素材文件");
+        String lower = target.getFileName().toString().toLowerCase();
+        if (!lower.endsWith(".png") && !lower.endsWith(".jpg") && !lower.endsWith(".jpeg")) {
+            throw new IllegalArgumentException("只支持 png/jpg 图片");
+        }
+        try {
+            // 保留原图一份（同名 .bak-时间戳），替换可回退
+            Path backup = target.resolveSibling(target.getFileName() + ".bak-"
+                    + LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")));
+            Files.copy(target, backup, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            Files.write(target, bytes);
+
+            Map<String, Object> asset = Json.readObject(p.getAssetJson());
+            boolean isCharCard = false;
+            for (String key : List.of("cards", "scenes")) {
+                List<Object> rows = asset.get(key) instanceof List<?> l ? new ArrayList<Object>(l) : new ArrayList<>();
+                for (Object o : rows) {
+                    if (o instanceof Map<?, ?> m && target.toString().equals(String.valueOf(m.get("file")))) {
+                        ((Map<String, Object>) m).put("source", "user-upload");
+                        ((Map<String, Object>) m).put("originName", filename);
+                        if ("cards".equals(key)) isCharCard = true;
+                    }
+                }
+                asset.put(key, rows);
+            }
+            // 角色卡被替换 → 同步刷 ComfyUI 参考图（refMap 里的文件名 = 角色名.png）
+            if (isCharCard) {
+                Path refDir = Path.of(comfyInput, "ND" + id + "_refs");
+                if (Files.isDirectory(refDir)) {
+                    Files.copy(target, refDir.resolve(target.getFileName()),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+            asset.put("lastUpload", LocalDateTime.now() + " " + filename);
+            p.setAssetJson(Json.write(asset));
+            repo.save(p);
+            log.info("[novel-direct] 素材替换 id={} target={} size={}", id, target, bytes.length);
+            return detail(id);
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("写文件失败：" + e.getMessage(), e);
+        }
+    }
+
 
     private static String jsonEscape(String s) {
         return s.replace("\\", "\\\\").replace("\"", "\\\"");

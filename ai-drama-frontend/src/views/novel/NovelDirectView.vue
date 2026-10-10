@@ -104,7 +104,12 @@
               <div class="asset-name">
                 <el-tag size="small" :type="a.type === 'char' ? 'primary' : 'warning'">{{ a.type === 'char' ? '角色' : '场景' }}</el-tag>
                 {{ a.name }}
+                <el-tag v-if="a.source === 'user-upload'" size="small" type="success">已替换</el-tag>
               </div>
+              <el-upload :show-file-list="false" accept="image/png,image/jpeg"
+                :before-upload="(f) => onUploadAsset(a, f) || false">
+                <el-button size="small" text type="primary" :loading="uploadingFile === a.file">不满意？上传替换</el-button>
+              </el-upload>
             </el-card>
           </el-col>
         </el-row>
@@ -239,6 +244,20 @@ async function onProduce() {
   } finally {
     producing.value = false
   }
+}
+
+const uploadingFile = ref('')
+
+/** before-upload：返回 false 阻止 el-upload 默认上传，改走自定义接口。 */
+function onUploadAsset(asset, file) {
+  uploadingFile.value = asset.file
+  novelDirectApi.upload(task.value.id || detail.value.id, asset.file, file)
+    .then((d) => {
+      detail.value = d; task.value = d
+      ElMessage.success('已替换：' + asset.name + '（原图留了 .bak 备份）')
+    })
+    .finally(() => { uploadingFile.value = '' })
+  return false
 }
 
 async function openHistory(row) {

@@ -53,6 +53,9 @@ public final class Json {
                 writeValue(e.getValue(), sb);
             }
             sb.append('}');
+        } else if (v instanceof java.nio.file.Path p) {
+            // Path 是 Iterable<Path>，落进 Iterable 分支会逐段递归直到爆栈——必须在其前面拦截
+            writeString(p.toString(), sb);
         } else if (v instanceof Iterable<?> it) {
             sb.append('[');
             boolean first = true;

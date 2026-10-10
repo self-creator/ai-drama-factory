@@ -8,4 +8,11 @@ export const novelDirectApi = {
   confirm: (id) => http.post(`/novel-direct/${id}/confirm`),
   generateAssets: (id) => http.post(`/novel-direct/${id}/generate-assets`),
   produce: (id) => http.post(`/novel-direct/${id}/produce`),
+  // 上传替换验收清单里的素材图（target = 清单里的 file 路径）
+  upload: (id, target, file) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    fd.append('target', target)
+    return http.post(`/novel-direct/${id}/upload`, fd)
+  },
 }
