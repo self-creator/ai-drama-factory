@@ -44,8 +44,8 @@ public class NovelDirectService {
     private final NovelDirectRepo repo;
     private final DramaKernel kernel;
 
-    /** prodline-java 引擎根目录（含 out/ 与 lib/cordis4j-core-0.4.2.jar）。 */
-    @Value("${drama.prodline.home:D:/project/code/prodline-java}")
+    /** prodline 引擎模块根目录（Maven 统一管理，胖 jar 在 target/）。 */
+    @Value("${drama.prodline.home:D:/project/code/ai-drama-backend/prodline-engine}")
     private String prodlineHome;
 
     /** 项目侧落盘根目录（资产边界：所有产物落这里，不进仓库）。 */
@@ -136,7 +136,7 @@ public class NovelDirectService {
         Path outLog = Files.createTempFile("novel-direct-check", ".log");
         List<String> cmd = List.of("java", "-Dfile.encoding=UTF-8",
                 "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8",
-                "-cp", prodlineHome + "/out;" + prodlineHome + "/lib/cordis4j-core-0.4.2.jar",
+                "-cp", prodlineHome + "/target/prodline-engine-1.0.0.jar",
                 "prodline.Main", "check",
                 "--storyboard", sbFile.toString(),
                 "--events", evFile.toString(),
@@ -614,7 +614,7 @@ public class NovelDirectService {
     private int runCmd(int modeUnused, String... args) throws Exception {
         List<String> cmd = new ArrayList<>(List.of("java", "-Dfile.encoding=UTF-8",
                 "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8",
-                "-cp", prodlineHome + "/out;" + prodlineHome + "/lib/cordis4j-core-0.4.2.jar",
+                "-cp", prodlineHome + "/target/prodline-engine-1.0.0.jar",
                 "prodline.Main"));
         cmd.addAll(List.of(args));
         ProcessBuilder pb = new ProcessBuilder(cmd);

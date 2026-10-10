@@ -49,3 +49,5 @@ Thumbs.db
 
 # prodline run 台账（运行时数据，不入库）
 ai-drama-backend/drama-server/runs/
+prodline-engine/runs/
+prodline-engine/target/

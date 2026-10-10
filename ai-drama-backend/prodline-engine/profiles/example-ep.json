@@ -1,0 +1,51 @@
+{
+  "_note": "通用示例 profile（占位路径）。真实项目 profile 放项目侧 产线/_project_data/，不进能力仓库。使用时把 <安装根>/<项目根> 替换为真实路径（doctor 会逐项检）。",
+  "project": "example",
+  "runTag": "demo_",
+  "runsDir": "<安装根>/prodline/runs",
+  "timeoutSec": 14400,
+  "paths": {
+    "python": "<安装根>/ComfyUI/venv/Scripts/python.exe",
+    "comfyuiDir": "<安装根>/ComfyUI",
+    "v41Script": "<安装根>/ComfyUI/v41_drama.py",
+    "comfyuiUrl": "http://127.0.0.1:8188",
+    "ffmpeg": "<安装根>/ffmpeg.exe",
+    "storyboard": "<安装根>/project/分镜/storyboard-ep1.json",
+    "shotsDir": "<安装根>/ComfyUI/output/v41drama_sr",
+    "audioDir": "<安装根>/ComfyUI/output/v41_drama/audio",
+    "mixedAudio": "<安装根>/ComfyUI/output/v41_drama/xxx_narration_full.wav",
+    "expectedFinal": "<安装根>/final/xxx_ep1.mp4",
+    "charRefsDir": "<安装根>/project/角色图库/doubao",
+    "charCardDir": "<安装根>/project/角色卡",
+    "sceneLibDir": "<安装根>/project/场景库",
+    "finalOutDir": "<安装根>/project/成片/EP1",
+    "audioOutDir": "<安装根>/project/配音/EP1",
+    "shotPrefix": "sr",
+    "shotSuffix": ".mp4",
+    "edl": "<安装根>/project/产线/_project_data/剪辑单-ep1.json",
+    "runTag": "demo_",
+    "expectResolution": "720x1248",
+    "archiveVideoName": "EP1_v2.mp4",
+    "archiveAudioName": "EP1_混音.wav"
+  },
+  "flow": {
+    "name": "drama-episode",
+    "version": "v1",
+    "_note": "编排结构由系统侧 flows/drama-episode.v1.json 供给：本 profile 不再自带 workflow.stages（旧写法会撞 [GUARD] REJECT reason=no-flow-declared），这里只放参数级微调。",
+    "args": {
+      "g1": {
+        "shotsPrefix": "sr",
+        "shotsSuffix": ".mp4"
+      },
+      "g3": {
+        "expectResolution": "720x1248",
+        "toleranceSec": 0.5
+      }
+    }
+  },
+  "video": {
+    "fps": 16,
+    "expectResolution": "720x1248",
+    "toleranceSec": 0.5
+  }
+}

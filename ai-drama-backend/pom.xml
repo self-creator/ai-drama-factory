@@ -20,6 +20,7 @@
 
     <modules>
         <module>drama-plugin-api</module>
+        <module>prodline-engine</module>
         <module>drama-server</module>
         <module>plugins/mock-script-plugin</module>
         <module>plugins/mock-media-plugin</module>

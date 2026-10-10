@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  prodline-engine：事件驱动产线工作流引擎（自 prodline-java 迁入，统一纳入 Maven 管理）。
+
+  ⚠ 与旧目录 D:/project/code/prodline-java 的关系：
+    旧目录保留为只读历史（在跑的 run 的类加载源于旧 out/，动它 = 打断生产）。
+    本模块是唯一演进方向；新代码一律改这里，旧目录待生产空闲后退役。
+
+  运行形态：maven-shade 打出的胖 jar（含 cordis4j），drama-server 用
+    java -cp <home>/target/prodline-engine-1.0.0.jar prodline.Main <子命令>
+  启动；flows/ 与 profiles/ 由 maven-resources-plugin 同步进 target/，
+  引擎按 codeSource 上级目录定位这两类系统资产。
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.drama</groupId>
+        <artifactId>ai-drama-backend</artifactId>
+        <version>1.0.0</version>
+    </parent>
+
+    <artifactId>prodline-engine</artifactId>
+    <packaging>jar</packaging>
+
+    <dependencies>
+        <!-- 事件总线（原 lib/cordis4j-core-0.4.2.jar，随仓库走，系统域 + shade 打入） -->
+        <dependency>
+            <groupId>com.cordis</groupId>
+            <artifactId>cordis4j-core</artifactId>
+            <version>0.4.2</version>
+            <scope>system</scope>
+            <systemPath>${project.basedir}/lib/cordis4j-core-0.4.2.jar</systemPath>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <finalName>prodline-engine-1.0.0</finalName>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+                <configuration>
+                    <archive>
+                        <manifest>
+                            <mainClass>prodline.Main</mainClass>
+                        </manifest>
+                        <manifestEntries>
+                            <!-- cordis4j 是 system 域，addClasspath 不会带上——显式写死（相对 jar 所在目录） -->
+                            <Class-Path>lib/cordis4j-core-0.4.2.jar</Class-Path>
+                        </manifestEntries>
+                    </archive>
+                </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-resources-plugin</artifactId>
+                <executions>
+                    <!-- flows/ 与 profiles/ 是引擎的系统资产：同步进 target/ 供 codeSource 上级目录定位 -->
+                    <execution>
+                        <id>copy-flow-assets</id>
+                        <phase>process-resources</phase>
+                        <goals><goal>copy-resources</goal></goals>
+                        <configuration>
+                            <outputDirectory>${project.build.directory}</outputDirectory>
+                            <resources>
+                                <resource><directory>${project.basedir}/flows</directory><targetPath>flows</targetPath></resource>
+                                <resource><directory>${project.basedir}/profiles</directory><targetPath>profiles</targetPath></resource>
+                            </resources>
+                        </configuration>
+                    </execution>
+                    <execution>
+                        <id>copy-cordis4j</id>
+                        <phase>package</phase>
+                        <goals><goal>copy-resources</goal></goals>
+                        <configuration>
+                            <outputDirectory>${project.build.directory}/lib</outputDirectory>
+                            <resources>
+                                <resource><directory>${project.basedir}/lib</directory></resource>
+                            </resources>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+</project>
