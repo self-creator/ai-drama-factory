@@ -31,6 +31,19 @@ public interface NovelAdapter extends ExtensionPoint {
     /** 上游键：第一段编剧产物 JSON（adaptStoryboard 的输入，adaptScreenplay 的产出）。 */
     String SCREENPLAY_JSON_KEY = "SCREENPLAY_JSON";
 
+    /**
+     * 上游键：内容审查工作流模式（2026-10-11）。
+     * <ul>
+     *   <li>{@code unrestricted}（缺省）——内容无审查：不注入任何平台合规约束，本地模型自由发挥；</li>
+     *   <li>{@code platform}——平台合规：生成期注入平台审核红线约束（小说=番茄口径，分镜=红果短剧口径），
+     *       含"原文含不宜直接呈现内容时做合规化改写"的指令。</li>
+     * </ul>
+     * 缺省/未知值一律按 unrestricted 处理——与 2026-10-11 之前的既有行为完全一致。
+     */
+    String REVIEW_MODE_KEY = "REVIEW_MODE";
+    String REVIEW_MODE_UNRESTRICTED = "unrestricted";
+    String REVIEW_MODE_PLATFORM = "platform";
+
     /** 一段式：小说 → 事件图谱 + 分镜表（旧入口，两段式齐跑）。 */
     StageResult adapt(StageRequest request, PluginContext ctx);
 

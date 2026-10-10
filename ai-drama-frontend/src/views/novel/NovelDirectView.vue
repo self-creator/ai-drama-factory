@@ -14,6 +14,10 @@
               <el-option label="完整短篇" value="full" />
               <el-option label="先出大纲" value="outline" />
             </el-select>
+            <el-select v-model="reviewGen" style="width:170px;flex-shrink:0;" @change="persistReview('gen')">
+              <el-option label="内容无审查" value="unrestricted" />
+              <el-option label="番茄平台合规" value="platform" />
+            </el-select>
             <el-select v-model="novelProvider" style="width:180px;flex-shrink:0;">
               <el-option label="本地千问 27B（默认）" value="local" />
               <el-option label="云端 Qwen2.5-72B（快）" value="cloud" />
@@ -98,6 +102,10 @@
           <el-input v-model="novelText" type="textarea" :rows="10"
             placeholder="粘贴小说正文（一章或几章，最多 20 万字）…" />
           <div class="actions">
+            <el-select v-model="reviewAdapt" style="width:170px;" @change="persistReview('adapt')">
+              <el-option label="内容无审查" value="unrestricted" />
+              <el-option label="红果短剧平台合规" value="platform" />
+            </el-select>
             <el-button type="primary" :loading="creating" :disabled="!novelText.trim()" @click="onCreate">生成编剧</el-button>
             <span v-if="task && ['PENDING','SCREENPLAY_RUNNING','STORYBOARD_RUNNING','CHECKING','COMFY_BOOTING'].includes(task.status)" class="hint">
               {{ statusText }}（自动刷新中…）
@@ -405,6 +413,14 @@ function assetSrc(f) {
 const novelTheme = ref('')
 const novelProvider = ref('local')
 const novelMode = ref('full')
+/** 页签一专属：内容审查工作流模式（unrestricted=无审查 / platform=番茄合规）。与页签二互不影响。 */
+const reviewGen = ref(localStorage.getItem('nd_review_gen') || 'unrestricted')
+const reviewAdapt = ref(localStorage.getItem('nd_review_adapt') || 'unrestricted')
+/** 两个页签的审查模式各自持久化，互不读写对方的 key。 */
+function persistReview(which) {
+  if (which === 'gen') localStorage.setItem('nd_review_gen', reviewGen.value)
+  else localStorage.setItem('nd_review_adapt', reviewAdapt.value)
+}
 const usingLocal = ref(true)
 const genNoveling = ref(false)
 const genChaptering = ref(false)
@@ -415,7 +431,7 @@ async function onGenNovel() {
   usingLocal.value = novelProvider.value === 'local'
   try {
     const model = novelProvider.value === 'cloud' ? 'Qwen/Qwen2.5-72B-Instruct' : ''
-    const r = await novelDirectApi.generateNovel(novelTheme.value, model, novelMode.value, novelProvider.value)
+    const r = await novelDirectApi.generateNovel(novelTheme.value, model, novelMode.value, novelProvider.value, reviewGen.value)
     genResult.value = {
       title: r.title, novel: r.novel, provider: r.provider, libraryId: r.libraryId,
       mode: r.mode, plannedChapters: r.plannedChapters, chapterCount: r.chapterCount || 0, chapters: []
@@ -443,7 +459,7 @@ async function onContinueResult() {
 
 async function doContinue(libraryId) {
   const model = novelProvider.value === 'cloud' ? 'Qwen/Qwen2.5-72B-Instruct' : ''
-  return await novelDirectApi.continueChapter(libraryId, model, novelProvider.value)
+  return await novelDirectApi.continueChapter(libraryId, model, novelProvider.value, reviewGen.value)
 }
 
 /** 生成结果 → 编剧页签（衔接）。 */
@@ -554,7 +570,7 @@ async function onConfirmScreenplay() {
 async function onCreate() {
   creating.value = true
   try {
-    const { id, title: t } = await novelDirectApi.create({ title: title.value, novelText: novelText.value })
+    const { id, title: t } = await novelDirectApi.create({ title: title.value, novelText: novelText.value, reviewMode: reviewAdapt.value })
     if (t && !title.value.trim()) title.value = t
     ElMessage.success('已提交，AI 编剧中')
     task.value = { id, status: 'PENDING' }

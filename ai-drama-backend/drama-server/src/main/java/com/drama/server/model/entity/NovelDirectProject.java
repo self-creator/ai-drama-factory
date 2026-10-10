@@ -66,6 +66,15 @@ public class NovelDirectProject {
     @Column(nullable = false, length = 20)
     private Status status = Status.PENDING;
 
+    /**
+     * 内容审查工作流模式（2026-10-11，两个页签各自独立、互不混淆）：
+     * unrestricted=内容无审查（缺省，本地模型自由发挥）；platform=平台合规
+     * （番茄/红果审核红线，生成期注入约束 + 敏感内容合规化改写）。
+     * 缺省/未知值按 unrestricted —— 与历史行为一致。
+     */
+    @Column(nullable = false, length = 20)
+    private String reviewMode = "unrestricted";
+
     /** 实际执行的能力提供方（silflow / mock …）。 */
     @Column(length = 40)
     private String providerId;

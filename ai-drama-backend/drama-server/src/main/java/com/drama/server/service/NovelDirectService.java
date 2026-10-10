@@ -70,7 +70,7 @@ public class NovelDirectService {
     }
 
     /** 创建直通任务并立即返回（适配在后台线程跑，前端轮询 GET /{id}）。 */
-    public NovelDirectProject create(String title, String novelText) {
+    public NovelDirectProject create(String title, String novelText, String reviewMode) {
         if (novelText == null || novelText.isBlank()) {
             throw new IllegalArgumentException("小说正文不能为空");
         }
@@ -80,6 +80,8 @@ public class NovelDirectService {
         NovelDirectProject p = new NovelDirectProject();
         p.setTitle(title == null || title.isBlank() ? deriveTitle(novelText) : title.trim());
         p.setNovelText(novelText);
+        p.setReviewMode("platform".equalsIgnoreCase(reviewMode == null ? "" : reviewMode.trim())
+                ? NovelAdapter.REVIEW_MODE_PLATFORM : NovelAdapter.REVIEW_MODE_UNRESTRICTED);
         p = repo.save(p);
         final Long id = p.getId();
         worker.submit(() -> runScreenplay(id));
@@ -172,6 +174,9 @@ public class NovelDirectService {
             upstream.put(NovelAdapter.NOVEL_TEXT_KEY, p.getNovelText());
             upstream.put(NovelAdapter.NOVEL_TITLE_KEY, p.getTitle());
             upstream.put(NovelAdapter.SCREENPLAY_JSON_KEY, p.getEventsJson());
+            String rm = p.getReviewMode() == null || p.getReviewMode().isBlank()
+                    ? NovelAdapter.REVIEW_MODE_UNRESTRICTED : p.getReviewMode().trim();
+            upstream.put(NovelAdapter.REVIEW_MODE_KEY, rm);
             StageRequest req = new StageRequest("novel-sb-" + id, "NOVEL_DIRECT", null,
                     upstream, List.of(), false);
             StageResult r = adapter.adaptStoryboard(req,
@@ -209,11 +214,14 @@ public class NovelDirectService {
         }
     }
 
-    /** 统一构造适配上游请求。 */
+    /** 统一构造适配上游请求。审查工作流模式随 upstream 透传（payloadJson 唯一通道铁律）。 */
     private StageRequest novelRequest(NovelDirectProject p) {
         Map<String, String> upstream = new LinkedHashMap<>();
         upstream.put(NovelAdapter.NOVEL_TEXT_KEY, p.getNovelText());
         upstream.put(NovelAdapter.NOVEL_TITLE_KEY, p.getTitle());
+        String rm = p.getReviewMode() == null || p.getReviewMode().isBlank()
+                ? NovelAdapter.REVIEW_MODE_UNRESTRICTED : p.getReviewMode().trim();
+        upstream.put(NovelAdapter.REVIEW_MODE_KEY, rm);
         return new StageRequest("novel-" + p.getId(), "NOVEL_DIRECT", null,
                 upstream, List.of(), false);
     }
@@ -445,10 +453,19 @@ public class NovelDirectService {
      * mode=full（默认）：直接输出完整短篇小说（1500~3000 字）。
      * mode=outline：输出大纲+人设+章纲，并标注总章数，为后续分章续写服务。
      * provider 为 local/cloud，请求级显式指定时严格按该提供方执行，不再自动回落。
+     * reviewMode（页签一「AI 生成小说」专属开关，与编剧页签互不影响）：
+     * unrestricted=内容无审查（缺省，不注入任何约束）；platform=番茄平台合规（注入审核红线）。
      * 生成完自动停本地 llama-server 释放显存。
      */
-    public Map<String, Object> generateNovel(String theme, String model, String mode, String provider) {
+    public Map<String, Object> generateNovel(String theme, String model, String mode, String provider, String reviewMode) {
         String m = (mode == null || mode.isBlank()) ? "full" : mode.trim().toLowerCase();
+        boolean platformReview = "platform".equalsIgnoreCase(reviewMode == null ? "" : reviewMode.trim());
+        String platformClause = platformReview
+                ? "\n平台合规红线（必守，输出要能直接通过平台审核）：不出现涉政敏感、邪教恐怖内容；"
+                + "不出现性行为直接描写与低俗色情暗示；暴力写冲突与后果、不渲染血腥细节；"
+                + "不出现未成年人犯罪/被侵害过程；不提供自杀自残方法；不教唆赌博吸毒；"
+                + "主角行径有是非底线，价值观导向正向。题材本身不受限，红线在于呈现方式。\n"
+                : "";
         String system, user;
         if ("outline".equals(m)) {
             system = "你是资深网络小说策划。根据用户给的主题或梗概，输出一份可直接用于分章续写的完整大纲。\n"
@@ -457,12 +474,12 @@ public class NovelDirectService {
                     + "2) 主要人物（名字、人设、彼此关系，后续章节必须严格保持一致）；\n"
                     + "3) 分章规划：每章用「第N章 · 章节标题」开头，写明本章钩子、核心冲突、悬念/反转；\n"
                     + "4) 最后另起一行写「【总章数：N】」（N 为阿拉伯数字）。\n"
-                    + "只输出大纲本身，不要解释。";
+                    + "只输出大纲本身，不要解释。" + platformClause;
             user = (theme == null || theme.isBlank()) ? "题材自定，写一本有爽感、适合短剧改编的网络小说大纲。" : theme;
         } else {
             system = "你是资深短剧小说作者。根据用户给的主题或梗概，直接输出一篇完整的短篇小说正文，"
                     + "要求：1500~3000 字；强戏剧冲突、有对白、有反转和悬念钩子，人物不超过 4 个且性格鲜明，"
-                    + "场景集中适合短剧改编。第一行用《xxx》给出标题，之后直接是正文，不要任何解释性文字。";
+                    + "场景集中适合短剧改编。第一行用《xxx》给出标题，之后直接是正文，不要任何解释性文字。" + platformClause;
             user = (theme == null || theme.isBlank()) ? "题材自定，写一个有爽感的短剧小说。" : theme;
         }
 
@@ -495,8 +512,8 @@ public class NovelDirectService {
         return saveToLibrary(out, theme);
     }
 
-    /** 按大纲续写下一章，保证人设/伏笔/角色名连续。 */
-    public Map<String, Object> continueChapter(Long libraryId, String model, String provider) {
+    /** 按大纲续写下一章，保证人设/伏笔/角色名连续。reviewMode 吃页签一「AI 生成小说」的开关。 */
+    public Map<String, Object> continueChapter(Long libraryId, String model, String provider, String reviewMode) {
         com.drama.server.model.entity.NovelLibraryItem item = novelLibraryRepo.findById(libraryId)
                 .orElseThrow(() -> new IllegalArgumentException("小说不存在: " + libraryId));
         String outline = item.getOutline();
@@ -521,7 +538,13 @@ public class NovelDirectService {
                 .append("3) 第一行用《第 ").append(next).append(" 章 · xxx》给出本章标题，正文后直接跟「【本章完】」；\n")
                 .append("4) 不要解释，不要写小结。");
 
-        String system = "你是资深网络小说作者。严格按大纲和上一章末尾续写，保持人设、角色名、伏笔一致。只输出本章正文。";
+        String system = "你是资深网络小说作者。严格按大纲和上一章末尾续写，保持人设、角色名、伏笔一致。只输出本章正文。"
+                + ("platform".equalsIgnoreCase(reviewMode == null ? "" : reviewMode.trim())
+                        ? "\n平台合规红线（必守，本章要能直接通过平台审核）：不出现涉政敏感、邪教恐怖内容；"
+                        + "不出现性行为直接描写与低俗色情暗示；暴力写冲突与后果、不渲染血腥细节；"
+                        + "不出现未成年人犯罪/被侵害过程；不提供自杀自残方法；不教唆赌博吸毒；"
+                        + "剧情张力靠冲突与后果呈现，题材本身不受限，红线在呈现方式。"
+                        : "");
 
         String prov = (provider != null && !provider.isBlank()) ? provider.trim().toLowerCase()
                 : (llmProvider == null ? "local" : llmProvider.trim().toLowerCase());

@@ -60,6 +60,7 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
             throw new IllegalStateException("小说直通缺少正文（upstream[" + NOVEL_TEXT_KEY + "] 为空）");
         }
         String title = request.upstream().getOrDefault(NOVEL_TITLE_KEY, "").trim();
+        boolean platformReview = isPlatformReview(request);
 
         ctx.progress().report(null, "silflow 编剧：事件拆解");
 
@@ -72,7 +73,7 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
                 2. 事件只保留有戏剧价值的节点（冲突/转折/悬念/情绪爆点），一章约 3~8 个。
                 3. chars 用原文人名，全篇统一（同一人不要两种写法）。
                 4. title/summary 必须具体到动作，不许写"发生了很多事"这类空话。
-                """;
+                """ + (platformReview ? PLATFORM_REVIEW_SCREENPLAY : "");
         String evUser = (title.isEmpty() ? "" : "书名/章节主题：" + title + "\n")
                 + "请从以下小说正文拆解事件：\n" + truncate(novelText, 16000);
         Map<String, Object> evRoot = Json.readObject(SilflowLlm.extractJson(SilflowLlm.chat(ctx, evSystem, evUser)));
@@ -108,6 +109,7 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
             throw new IllegalStateException("编剧产物无 events，无法分镜");
         }
         String title = request.upstream().getOrDefault(NOVEL_TITLE_KEY, "").trim();
+        boolean platformReview = isPlatformReview(request);
 
         ctx.progress().report(null, "silflow 分镜拆分");
 
@@ -127,7 +129,7 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
                 5. 无台词反应镜：lines 用空数组，visual 写明动作与动作声（如憋笑、惊呼）。
                 6. shot_id 格式 zd-两位序号，与 id 一一对应；全篇 12~40 镜，节奏紧凑。
                 7. 开场 3 镜内必须立住钩子；每镜都有明确的戏剧职责。
-                """;
+                """ + (platformReview ? PLATFORM_REVIEW_STORYBOARD : "");
         String sbUser = (title.isEmpty() ? "" : "作品：" + title + "\n")
                 + "事件图谱（已确认，events 必须从这里引用）：\n" + Json.write(evRoot) + "\n\n小说正文：\n" + truncate(novelText, 12000);
         Map<String, Object> sbRoot = Json.readObject(SilflowLlm.extractJson(SilflowLlm.chat(ctx, sbSystem, sbUser)));
@@ -224,4 +226,35 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
     private static String truncate(String s, int max) {
         return s.length() <= max ? s : s.substring(0, max) + "\n…（后文截断）";
     }
+
+    // ── 内容审查工作流模式（2026-10-11）─────────────────────────────
+    // unrestricted（缺省）= 不注入任何约束，与历史行为一致；
+    // platform = 生成期注入平台审核红线。缺省/未知值一律按 unrestricted。
+    private static boolean isPlatformReview(StageRequest request) {
+        String mode = request.upstream().getOrDefault(REVIEW_MODE_KEY, REVIEW_MODE_UNRESTRICTED);
+        return REVIEW_MODE_PLATFORM.equalsIgnoreCase(mode == null ? "" : mode.trim());
+    }
+
+    /** 番茄平台口径（小说/编剧文本）：通用审核红线，不复刻平台条款原文。 */
+    private static final String PLATFORM_REVIEW_SCREENPLAY = """
+
+                ── 平台合规模式（番茄口径，必守）──
+                9. 输出内容必须可直接通过平台审核：不出现涉政敏感、危害国家安全、邪教、恐怖主义内容；
+                   不出现性行为与性器官的直接描写、不做低俗色情暗示；暴力写冲突与后果，不渲染血腥细节；
+                   不出现未成年人犯罪/被侵害的具体过程；不提供自杀自残的方法性描写；不教唆赌博、吸毒。
+                10. 若原文含上述不宜直接呈现的段落：做合规化改写——保留剧情推进与情绪张力，用留白、
+                   淡化、后果侧写替代直接描写；禁止为过审删除关键剧情节点。
+                11. 主角行径要有是非底线（恶有恶报的因果感），价值观导向不反人类不反社会。
+                """;
+
+    /** 红果短剧口径（分镜/台词）：在文本红线之上加画面层红线。 */
+    private static final String PLATFORM_REVIEW_STORYBOARD = """
+
+                ── 平台合规模式（红果短剧口径，必守）──
+                8. visual/lines 必须可直接通过短剧平台审核：画面不出现血腥细节、性行为、未成年人被侵害、
+                   自残过程、邪教恐怖元素；亲密关系用氛围与留白表达，不拍直接过程；
+                   台词不出现辱骂性脏话、不出现违法方法性描述。
+                9. 若原文/事件含不宜直接呈现内容：镜头语言合规化——用反应镜、后果镜、声音暗示替代
+                   直接呈现；visualBasis 照实标注"合规化改写"。禁止为过审砍掉关键剧情节点。
+                """;
 }

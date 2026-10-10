@@ -31,11 +31,11 @@ public class NovelDirectController {
         this.service = service;
     }
 
-    public record CreateBody(String title, String novelText) {
+    public record CreateBody(String title, String novelText, String reviewMode) {
     }
 
     /** AI 直出小说：theme 可空（模型自定题材），model 可空（默认千问），mode=full/outline，同步返回 {title, novel, mode}。 */
-    public record GenNovelBody(String theme, String model, String mode, String provider) {
+    public record GenNovelBody(String theme, String model, String mode, String provider, String reviewMode) {
     }
 
     @PostMapping("/generate-novel")
@@ -45,7 +45,8 @@ public class NovelDirectController {
         String model = body == null ? null : body.model();
         String mode = body == null ? null : body.mode();
         String provider = body == null ? null : body.provider();
-        return service.generateNovel(theme, model, mode, provider);
+        String reviewMode = body == null ? null : body.reviewMode();
+        return service.generateNovel(theme, model, mode, provider, reviewMode);
     }
 
     /** 用户确认编剧（触发第二段分镜拆分）。 */
@@ -58,7 +59,7 @@ public class NovelDirectController {
     @PostMapping
     public Map<String, Object> create(@RequestBody CreateBody body) {
         CurrentUser.require();
-        var p = service.create(body.title(), body.novelText());
+        var p = service.create(body.title(), body.novelText(), body.reviewMode());
         return Map.of("id", p.getId(), "title", p.getTitle(), "status", p.getStatus().name());
     }
 
