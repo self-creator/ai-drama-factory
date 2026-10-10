@@ -64,11 +64,13 @@ public class SilflowTextOptimizer implements TextOptimizer, Probeable {
                 + "【用户要求】" + instruction + "\n"
                 + "【原文】\n" + request.text();
 
-        String out = SilflowLlm.chat(ctx, SYSTEM, user);
-        String cleaned = stripWrapper(out);
-        if (cleaned.isBlank()) {
-            throw new IllegalStateException("silflow 文本优化返回空内容");
-        }
+        String cleaned = SilflowLlm.withRetry("文本优化", () -> {
+            String out = stripWrapper(SilflowLlm.chat(ctx, SYSTEM, user));
+            if (out.isBlank()) {
+                throw new IllegalStateException("silflow 文本优化返回空内容");
+            }
+            return out;
+        });
         return OptimizeResult.of(providerId(), cleaned,
                 "由 silflow（" + SilflowLlm.model(ctx) + "）语义润色；要求：" + instruction);
     }

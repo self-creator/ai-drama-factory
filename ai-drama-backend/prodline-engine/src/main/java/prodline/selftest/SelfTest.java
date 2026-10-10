@@ -457,19 +457,20 @@ public final class SelfTest {
                     writing != null && writing.required().size() == 7 && writing.required().contains("events")
                             && writing.extendAllow().contains("uat"),
                     writing == null ? "未发现 novel-writing/v1" : String.valueOf(writing.required()));
-            check("T48 双模块: 模块二 novel-adapt/v1 在册（2026-10-09 二次修订：必经 17 阶段 g0→boot 启动参数必选项→preflight 配置预检→gen→g1→accept 分镜验收单→qc→muxaudio→assemble→upscale→normalize→srcheck→subtitle→burn 字幕烧录→final，含 graph 溯源；可选 review 回路）",
-                    adapt != null && adapt.required().size() == 17 && adapt.required().contains("graph")
+            check("T48 双模块: 模块二 novel-adapt/v1 在册（2026-10-11：必经 18 阶段 …→final→review 强制人工签核，『不验收不外发』；g4/archive/archive_audio 可选）",
+                    adapt != null && adapt.required().size() == 18 && adapt.required().contains("graph")
                             && adapt.required().containsAll(List.of("preflight", "boot", "accept", "qc", "muxaudio",
-                                    "upscale", "normalize", "srcheck", "subtitle", "burn", "final"))
-                            && adapt.extendAllow().containsAll(List.of("review", "g4", "archive", "archive_audio")),
+                                    "upscale", "normalize", "srcheck", "subtitle", "burn", "final", "review"))
+                            && !adapt.required().contains("g4")
+                            && adapt.extendAllow().containsAll(List.of("g4", "archive", "archive_audio")),
                     adapt == null ? "未发现 novel-adapt/v1" : String.valueOf(adapt.required()));
-            // 2026-10-09 加：扩展阶段按需挂载（15 秒验证片 dry-run 实锤——未挂载的 review
-            // 也会被全量注入并强制解析 @paths.reviewFile，没绑就当场炸）
+            // 2026-10-09 加：扩展阶段按需挂载（15 秒验证片 dry-run 实锤——未挂载的扩展阶段
+            // 也会被全量注入并强制解析 @paths，没绑就当场炸）；2026-10-11 review 升必填后恒注入
             var mountedAdapt = StandardFlows.inject(adapt, Map.of(), List.of("g4"));
-            boolean noReview = mountedAdapt.stream().noneMatch(s ->
+            boolean hasReview = mountedAdapt.stream().anyMatch(s ->
                     s instanceof Map<?, ?> m2 && "review".equals(String.valueOf(m2.get("id"))));
-            check("T48 挂载: flow.mount=[g4] 只注入 required+g4=18 阶段（未挂载的 review/archive 不注入、不强制绑 paths）",
-                    adapt != null && mountedAdapt.size() == 18 && noReview, "mounted=" + mountedAdapt.size());
+            check("T48 挂载: flow.mount=[g4] 注入 required(18，含 review)+g4=19 阶段（未挂载的 archive 不注入）",
+                    adapt != null && mountedAdapt.size() == 19 && hasReview, "mounted=" + mountedAdapt.size());
         } finally {
             // 临时目录留给系统清理（自检零依赖原则：不装不卸）
         }

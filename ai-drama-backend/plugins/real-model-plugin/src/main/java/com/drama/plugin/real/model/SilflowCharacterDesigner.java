@@ -63,13 +63,15 @@ public class SilflowCharacterDesigner implements CharacterDesigner, Probeable {
                 """;
         String user = "请为以下剧本的主要角色（最多 5 个）做设定：\n" + truncate(scriptJson, 10000);
 
-        String raw = SilflowLlm.chat(ctx, system, user);
-        String json = SilflowLlm.extractJsonArray(raw);
-
-        Object parsed = Json.read(json);
-        if (!(parsed instanceof List)) {
-            throw new IllegalStateException("silflow 角色输出不是 JSON 数组；原文片段：" + snippet(raw));
-        }
+        @SuppressWarnings("unchecked")
+        List<Object> parsed = SilflowLlm.withRetry("角色设定", () -> {
+            String raw = SilflowLlm.chat(ctx, system, user);
+            Object p = Json.read(SilflowLlm.extractJsonArray(raw));
+            if (!(p instanceof List)) {
+                throw new IllegalStateException("silflow 角色输出不是 JSON 数组；原文片段：" + snippet(raw));
+            }
+            return (List<Object>) p;
+        });
 
         List<CharacterDto> characters = new ArrayList<>();
         for (Object o : (List<?>) parsed) {

@@ -82,14 +82,17 @@ public class SilflowScriptGenerator implements ScriptGenerator, Probeable {
             ctx.progress().report(StageKey.SCRIPT, "已载入市场参考（" + market.length() + " 字）");
         }
 
-        String raw = SilflowLlm.chat(ctx, system, user);
-        String json = SilflowLlm.extractJson(raw);
-
-        Map<String, Object> root = Json.readObject(json);
-        if (root == null) {
-            throw new IllegalStateException("silflow 剧本输出不是合法 JSON 对象；原文片段："
-                    + snippet(raw));
-        }
+        // user 在 market 分支被追加过，不是 effectively final，lambda 捕获前先冻结一份
+        String finalUser = user;
+        Map<String, Object> root = SilflowLlm.withRetry("剧本生成", () -> {
+            String raw = SilflowLlm.chat(ctx, system, finalUser);
+            Map<String, Object> r = Json.readObject(SilflowLlm.extractJson(raw));
+            if (r == null) {
+                throw new IllegalStateException("silflow 剧本输出不是合法 JSON 对象；原文片段："
+                        + snippet(raw));
+            }
+            return r;
+        });
 
         List<ScriptDto.Episode> episodes = parseEpisodes(root);
 

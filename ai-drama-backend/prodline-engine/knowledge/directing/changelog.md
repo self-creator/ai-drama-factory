@@ -43,3 +43,6 @@
 - **再回注**：12b 显式配比、18 条"一空间一 ID"、H4 扩词+H5 碎片化判据 → 打包部署。
 - 另发现：分镜拆分 LLM JSON 解析失败无重试（v3 首跑死于"JSON 期望 ']'"，重试即过）——
   待办：SilflowLlm 加一次重试。
+- **2026-10-11（W0/W1 落地）**：① SilflowLlm 全程重试 ×1 已修（含 6 调用点接线）；
+  ② accept-lipsync 新增 [单例]「ffmpeg 帧移修 offset FAIL 实测证伪」——三种物理正确的帧移
+  均不能让 gate offset 线性回零，A 档降级实验档（accept_loop.py --experimental 门）。

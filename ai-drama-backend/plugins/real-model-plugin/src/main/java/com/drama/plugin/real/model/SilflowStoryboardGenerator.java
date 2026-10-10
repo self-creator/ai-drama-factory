@@ -65,11 +65,14 @@ public class SilflowStoryboardGenerator implements StoryboardGenerator, Probeabl
                 """;
         String user = "请基于以下剧本拆分分镜：\n" + truncate(scriptJson, 12000);
 
-        String raw = SilflowLlm.chat(ctx, system, user);
-        Map<String, Object> root = Json.readObject(SilflowLlm.extractJson(raw));
-        if (root == null) {
-            throw new IllegalStateException("silflow 分镜输出不是合法 JSON 对象；片段：" + snippet(raw));
-        }
+        Map<String, Object> root = SilflowLlm.withRetry("分镜生成", () -> {
+            String raw = SilflowLlm.chat(ctx, system, user);
+            Map<String, Object> r = Json.readObject(SilflowLlm.extractJson(raw));
+            if (r == null) {
+                throw new IllegalStateException("silflow 分镜输出不是合法 JSON 对象；片段：" + snippet(raw));
+            }
+            return r;
+        });
 
         List<StoryboardDto.EpisodeStoryboard> episodes = parse(root);
         if (episodes.isEmpty()) {

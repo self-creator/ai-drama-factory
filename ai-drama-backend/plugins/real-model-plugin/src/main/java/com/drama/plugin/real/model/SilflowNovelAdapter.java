@@ -76,7 +76,7 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
                 """ + (platformReview ? PLATFORM_REVIEW_SCREENPLAY : "");
         String evUser = (title.isEmpty() ? "" : "书名/章节主题：" + title + "\n")
                 + "请从以下小说正文拆解事件：\n" + truncate(novelText, 16000);
-        Map<String, Object> evRoot = Json.readObject(SilflowLlm.extractJson(SilflowLlm.chat(ctx, evSystem, evUser)));
+        Map<String, Object> evRoot = SilflowLlm.chatJsonObject(ctx, evSystem, evUser);
         if (evRoot == null || !(evRoot.get("events") instanceof List<?> evList) || evList.isEmpty()) {
             throw new IllegalStateException("事件拆解失败：LLM 未产出 events（或为空数组）");
         }
@@ -174,7 +174,7 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
                 """ + (platformReview ? PLATFORM_REVIEW_STORYBOARD : "");
         String sbUser = (title.isEmpty() ? "" : "作品：" + title + "\n")
                 + "事件图谱（已确认，events 必须从这里引用）：\n" + Json.write(evRoot) + "\n\n小说正文：\n" + truncate(novelText, 12000);
-        Map<String, Object> sbRoot = Json.readObject(SilflowLlm.extractJson(SilflowLlm.chat(ctx, sbSystem, sbUser)));
+        Map<String, Object> sbRoot = SilflowLlm.chatJsonObject(ctx, sbSystem, sbUser);
         if (sbRoot == null || !(sbRoot.get("shots") instanceof List<?> shotList) || shotList.isEmpty()) {
             throw new IllegalStateException("分镜拆分失败：LLM 未产出 shots（或为空数组）");
         }

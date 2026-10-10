@@ -62,11 +62,14 @@ public class SilflowComplianceChecker implements ComplianceChecker, Probeable {
                 """;
         String user = "请审查以下剧本 JSON：\n" + truncate(scriptJson, 12000);
 
-        String raw = SilflowLlm.chat(ctx, system, user);
-        Map<String, Object> root = Json.readObject(SilflowLlm.extractJson(raw));
-        if (root == null) {
-            throw new IllegalStateException("silflow 合规审查输出不是合法 JSON");
-        }
+        Map<String, Object> root = SilflowLlm.withRetry("合规审查", () -> {
+            String raw = SilflowLlm.chat(ctx, system, user);
+            Map<String, Object> r = Json.readObject(SilflowLlm.extractJson(raw));
+            if (r == null) {
+                throw new IllegalStateException("silflow 合规审查输出不是合法 JSON");
+            }
+            return r;
+        });
 
         boolean passed = boolOf(root.get("passed"), false);
         int score = intOf(root.get("score"), passed ? 90 : 40);

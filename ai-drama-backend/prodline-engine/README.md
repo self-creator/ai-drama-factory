@@ -1,7 +1,7 @@
 # prodline-java —— 事件驱动的产线工作流引擎
 
 > **唯一源声明（2026-10-11）**：本目录（`ai-drama-backend/prodline-engine`）是 prodline 工作流的**唯一权威源**。
-> 旧独立仓库 `D:\project\code\prodline-java` 已归档为 `D:\project\code\prodline-java.archived-20261011`
+> 旧独立仓库 prodline-java 已归档为 prodline-java.archived-20261011（与 engine 同级的归档目录；协议面不写盘符）
 > （Java 源与本仓库逐字节一致，仅本仓库 flows 多两条新流，已同步）。
 > **改动一律改这里**；旧仓库的 `PRODLINE_Watch` 计划任务与 `watch-plan.local.txt` 挂单已下架，不许再复活旧工单。
 > 注意：`prodline-capability`（Python 能力层）是独立资产，不随本声明变化。

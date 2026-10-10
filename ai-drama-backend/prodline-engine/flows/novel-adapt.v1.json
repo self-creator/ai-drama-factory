@@ -1,9 +1,9 @@
 {
  "_schema": "prodline-java/flow-template/v1",
- "_note": "标准编排资产（系统侧，受仓库管控）：『模块二 小说→成片』（单集）。2026-10-09 修订：出片半场整体对齐 drama-episode-refs-full/v1 的 H3 原生链——原 gen=v41.gen（纯文生视频、不建 LoadImage、不喂定妆照）、g1 fps=16（v41 遗留帧率）、audio/g2=v41.audio+gates.audioSegments（nar/dlg TTS 分段音频，H3 原生链无此物）、缺 upscale→normalize→srcheck（H3 原生产物 576x1024@24fps 不过超分/插帧永远达不到 1080x1920@30fps≥5500kbps 交付规格）——这四处是『标准流』与当前生产标准的脱节漏洞，本次 15 秒验证片实测走流程时补齐。模块二特有三道前门（source 交接物齐备 / graph 分镜事件溯源 / g0 分镜前置门禁）全部保留；扩展位 review（成片指纹签核）/g4（参考图台账）/archive 不变。",
+ "_note": "标准编排资产（系统侧，受仓库管控）：『模块二 小说→成片』（单集）。2026-10-09 修订：出片半场整体对齐 drama-episode-refs-full/v1 的 H3 原生链——原 gen=v41.gen（纯文生视频、不建 LoadImage、不喂定妆照）、g1 fps=16（v41 遗留帧率）、audio/g2=v41.audio+gates.audioSegments（nar/dlg TTS 分段音频，H3 原生链无此物）、缺 upscale→normalize→srcheck（H3 原生产物 576x1024@24fps 不过超分/插帧永远达不到 1080x1920@30fps≥5500kbps 交付规格）——这四处是『标准流』与当前生产标准的脱节漏洞，本次 15 秒验证片实测走流程时补齐。模块二特有三道前门（source 交接物齐备 / graph 分镜事件溯源 / g0 分镜前置门禁）全部保留；2026-10-11 起 review（成片指纹签核）由可选扩展改为**强制必经**（复盘方案 W0-3，『不验收不外发』硬规则），archive 交付拷贝 waits 改挂 review.done；可选扩展位收敛为 g4（参考图台账）/archive/archive_audio。",
  "name": "novel-adapt",
  "version": "v1",
- "title": "小说→成片（单集）：事件图谱交接→分镜溯源→G0→boot内存门禁→配置预检→H3原生出片→G1→分镜验收单（台词+口型）→逐帧QC→搬运H3场景音对白→合片→整片超分→规整→空放大验收→字幕→烧录→交付门禁；可选 review/g4/归档",
+ "title": "小说→成片（单集）：事件图谱交接→分镜溯源→G0→boot内存门禁→配置预检→H3原生出片→G1→分镜验收单（台词+口型）→逐帧QC→搬运H3场景音对白→合片→整片超分→规整→空放大验收→字幕→烧录→交付门禁→人工签核（强制）；可选 g4/归档",
  "required": [
   "source",
   "graph",
@@ -21,10 +21,10 @@
   "srcheck",
   "subtitle",
   "burn",
-  "final"
+  "final",
+  "review"
  ],
  "extendAllow": [
-  "review",
   "g4",
   "archive",
   "archive_audio"
@@ -398,7 +398,7 @@
      "APPROVED"
     ]
    },
-   "_note": "reviewer 回路（借鉴 Toonflow 监督层）：成片指纹签核——reviewFile 的验收单记着成片 SHA-256，成片重出（regen）后凭据自动失效必须重审。这是『AI 产出未经人验收不得外发』的机判落点：挂上本阶段的项目，成片没有签核记录就过不了交付。",
+   "_note": "reviewer 回路（借鉴 Toonflow 监督层）：成片指纹签核——reviewFile 的验收单记着成片 SHA-256，成片重出（regen）后凭据自动失效必须重审。这是『AI 产出未经人验收不得外发』的机判落点。2026-10-11 起本阶段为**强制必经**（复盘方案 W0-3）：没有 APPROVED 签核，run 不算完成，archive 交付拷贝也不会执行（ waits 已改挂 review.done ）。run 到此会停下等人工签核，签核后重跑本阶段即过。",
    "waits": [
     "stage.final.done"
    ]
@@ -423,8 +423,9 @@
     "toDir": "@paths.finalOutDir",
     "name": "@paths.archiveVideoName"
    },
+   "_note": "2026-10-11 起 waits 改挂 review.done：交付拷贝=外发动作，必须在人工签核 APPROVED 之后才执行（『不验收不外发』的硬规则落点）。",
    "waits": [
-    "stage.final.done"
+    "stage.review.done"
    ]
   },
   {
