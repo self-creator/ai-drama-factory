@@ -45,7 +45,7 @@ public class NovelDirectService {
     private final DramaKernel kernel;
 
     /** prodline 引擎模块根目录（Maven 统一管理，胖 jar 在 target/）。 */
-    @Value("${drama.prodline.home:D:/project/code/ai-drama-backend/prodline-engine}")
+    @Value("${drama.prodline.home:D:/project/code/ai-drama/ai-drama-backend/prodline-engine}")
     private String prodlineHome;
 
     /** 项目侧落盘根目录（资产边界：所有产物落这里，不进仓库）。 */
