@@ -7,6 +7,8 @@ export const novelDirectApi = {
   screenplayConfirm: (id) => http.post(`/novel-direct/${id}/screenplay-confirm`),
   detail: (id) => http.get(`/novel-direct/${id}`),
   list: (page = 1, size = 20) => http.get('/novel-direct', { params: { page, size } }),
+  /** 删除历史任务（force=true 才允许删「进行中」的）。只删记录，不动落盘目录。 */
+  remove: (id, force = false) => http.delete(`/novel-direct/${id}`, { params: { force } }),
   confirm: (id) => http.post(`/novel-direct/${id}/confirm`),
   generateAssets: (id) => http.post(`/novel-direct/${id}/generate-assets`),
   produce: (id) => http.post(`/novel-direct/${id}/produce`),

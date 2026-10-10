@@ -171,7 +171,6 @@ import { Refresh, Plus, Film, CircleCheck, Loading, Coin, ArrowDown, MagicStick 
 import { workspaceApi } from '@/api/workspace'
 import { dramaApi, exportApi } from '@/api/drama'
 import { marketApi } from '@/api/market'
-import { distributionApi } from '@/api/distribution'
 import { downloadWithAuth, safeFileName } from '@/utils/download'
 import { useUserStore } from '@/stores/user'
 import PageHeader from '@/components/PageHeader.vue'
@@ -185,8 +184,8 @@ const projects = ref([])
 const activity = ref([])
 /** projectId → 该剧真出了成片的分集。目录里没有的项目不摆下载按钮。 */
 const filmMap = ref({})
-/** 链路条的原料：市场雷达 / 自有 ROI / 分发统计 / 自有观察明细。全部可缺省（接口挂了就降级显示）。 */
-const pulse = ref({ radar: null, roi: null, distStats: null })
+/** 链路条的原料：市场雷达 / 自有 ROI / 自有观察明细。全部可缺省（接口挂了就降级显示）。 */
+const pulse = ref({ radar: null, roi: null })
 const ownObservations = ref([])
 
 const statCards = computed(() => {
@@ -202,7 +201,12 @@ const statCards = computed(() => {
 // ------------------------------------------------------------------ 生产链路
 
 /**
- * 链路四段的状态摘要。
+ * 链路三段的状态摘要。
+ *
+ * ★ 2026-10-11 封存死模块入口：原 ③分发发布(/distributions) 整卡移除——生产库
+ * distribution_record 0 行、3/4 平台是 mock 假发布（见 AI工厂梳理报告）；
+ * 原 ④数据反馈 改指 /market——ROI 的录入与查看入口都在「市场看盘·自有发行观察」，
+ * 数据本身是活的，死的只是 /analytics 聚合页。
  *
  * 每段都必须给出**拿不到数据时的诚实说法**（"暂无数据"/"暂无观察"），
  * 而不是显示 0 —— 0 是"确实是 0"，和"没采到/没录过"是两件事，
@@ -212,10 +216,7 @@ const chainStages = computed(() => {
   const st = overview.value?.stats || {}
   const fresh = pulse.value.radar?.freshness
   const topGenre = (pulse.value.radar?.topGenres || [])[0]
-  const byStatus = pulse.value.distStats?.byStatus || {}
   const roi = pulse.value.roi
-  const scheduled = byStatus.SCHEDULED ?? 0
-  const failed = byStatus.FAILED ?? 0
 
   return [
     {
@@ -235,18 +236,10 @@ const chainStages = computed(() => {
       detail: `共 ${st.totalProjects ?? 0} 个项目 · 已完成 ${st.completed ?? 0}`,
     },
     {
-      key: 'publish',
-      step: '③',
-      name: '分发发布',
-      to: '/distributions',
-      value: `已发布 ${byStatus.PUBLISHED ?? 0} 条`,
-      detail: failed ? `待发布 ${scheduled} 条 · 失败 ${failed} 条` : `待发布 ${scheduled} 条`,
-    },
-    {
       key: 'feedback',
-      step: '④',
+      step: '③',
       name: '数据反馈',
-      to: '/analytics',
+      to: '/market',
       value: roi?.roi != null ? `平均 ROI ${roi.roi.toFixed(2)}` : '暂无观察',
       detail: roi?.hasData
         ? `${roi.samples} 条观察样本${roi.isMock ? ` · 含 ${roi.demoSamples} 条演示` : ''}`
@@ -314,27 +307,26 @@ async function load() {
   // 成片列表单独拉，不占首屏渲染——它是"想下才关心"的次要信息，
   // 失败也不该把整个工作台拖成错误态。
   loadFilms(projects.value)
-  // 链路条同理：横跨市场/分发三个域，任何一个域抖动都不该让整个工作台报错
+  // 链路条同理：横跨市场与自有观察两个域，任何一个域抖动都不该让整个工作台报错
   loadChain()
 }
 
 // ------------------------------------------------------------------ 生产链路数据
 
 /**
- * 链路条的原料来自四个接口，每个都独立 catch。
+ * 链路条的原料来自三个接口，每个都独立 catch。
  *
  * 关键取舍：**不进 load() 的 Promise.all**。链路条是"想了解全貌才关心"的概况，
  * 为它一个接口失败就让整页 loading 转圈、甚至整页空白，代价太大。
  * 拿不到的那一段会自己降级成"暂无数据"，其余照常显示。
  */
 async function loadChain() {
-  const [radar, roi, distStats, own] = await Promise.all([
+  const [radar, roi, own] = await Promise.all([
     marketApi.radar().catch(() => null),
     marketApi.ownRoi().catch(() => null),
-    distributionApi.stats().catch(() => null),
     marketApi.ownList().catch(() => []),
   ])
-  pulse.value = { radar, roi, distStats }
+  pulse.value = { radar, roi }
   ownObservations.value = Array.isArray(own) ? own : own?.items || []
 }
 

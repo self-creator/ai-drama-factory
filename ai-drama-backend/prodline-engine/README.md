@@ -1,5 +1,11 @@
 # prodline-java —— 事件驱动的产线工作流引擎
 
+> **唯一源声明（2026-10-11）**：本目录（`ai-drama-backend/prodline-engine`）是 prodline 工作流的**唯一权威源**。
+> 旧独立仓库 `D:\project\code\prodline-java` 已归档为 `D:\project\code\prodline-java.archived-20261011`
+> （Java 源与本仓库逐字节一致，仅本仓库 flows 多两条新流，已同步）。
+> **改动一律改这里**；旧仓库的 `PRODLINE_Watch` 计划任务与 `watch-plan.local.txt` 挂单已下架，不许再复活旧工单。
+> 注意：`prodline-capability`（Python 能力层）是独立资产，不随本声明变化。
+
 把散落的能力收拢成**可插拔插件 + 标准编排资产 + 事件驱动工作流**。
 内核用现成的 [cordis4j](https://github.com/1na-ko/cordis4j)（MIT，JDK21，零第三方依赖）。
 项目只做配置，不改引擎；任何项目可直接复用。

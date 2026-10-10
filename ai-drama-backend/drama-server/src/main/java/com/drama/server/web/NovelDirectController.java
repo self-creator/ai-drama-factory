@@ -2,6 +2,7 @@ package com.drama.server.web;
 
 import com.drama.server.security.CurrentUser;
 import com.drama.server.service.NovelDirectService;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -66,6 +67,14 @@ public class NovelDirectController {
                                     @RequestParam(defaultValue = "20") int size) {
         CurrentUser.require();
         return service.list(page, size);
+    }
+
+    /** 删除历史任务。force=true 才允许删「进行中」的任务（默认拒绝，避免打断后台线程）。 */
+    @DeleteMapping("/{id}")
+    public Map<String, Object> delete(@PathVariable Long id,
+                                      @RequestParam(defaultValue = "false") boolean force) {
+        CurrentUser.require();
+        return service.delete(id, force);
     }
 
     @GetMapping("/{id}")

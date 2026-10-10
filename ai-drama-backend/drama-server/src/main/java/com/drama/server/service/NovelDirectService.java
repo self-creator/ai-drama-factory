@@ -11,7 +11,10 @@ import com.drama.server.repo.NovelDirectRepo;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -318,13 +321,15 @@ public class NovelDirectService {
         if (page < 1) page = 1;
         if (size < 1) size = 20;
         if (size > 100) size = 100;
-        List<NovelDirectProject> all = repo.findAll();
-        all.sort((a, b) -> b.getCreatedAt().compareTo(a.getCreatedAt()));
-        long total = all.size();
-        int from = (page - 1) * size;
-        int to = Math.min(from + size, all.size());
+        // ★ 2026-10-11：原来是 repo.findAll() 拉全表再 subList 内存切片 —— 两个问题：
+        //   ① 数据量一大就整表进内存；② 页码越界时 subList(from,to) 抛异常
+        //      （total=0 而 page=2 ⇒ from=20 > to=0 ⇒ IllegalArgumentException）。
+        //   改成 SQL 层真分页（与 NovelLibraryController 同款），越界自然返回空页。
+        var pg = repo.findAll(PageRequest.of(page - 1, size,
+                Sort.by(Sort.Direction.DESC, "createdAt")));
+        long total = pg.getTotalElements();
         List<Map<String, Object>> items = new ArrayList<>();
-        for (NovelDirectProject p : all.subList(from, to)) {
+        for (NovelDirectProject p : pg.getContent()) {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("id", p.getId());
             m.put("title", p.getTitle());
@@ -339,7 +344,48 @@ public class NovelDirectService {
         out.put("total", total);
         out.put("page", page);
         out.put("size", size);
-        out.put("pages", (total + size - 1) / size);
+        out.put("pages", pg.getTotalPages());
+        return out;
+    }
+
+    /** 视为「进行中」的状态：删除会打断后台线程，默认需 force 才允许。 */
+    private static final java.util.Set<NovelDirectProject.Status> RUNNING_STATUS =
+            java.util.EnumSet.of(NovelDirectProject.Status.PENDING,
+                    NovelDirectProject.Status.SCREENPLAY_RUNNING,
+                    NovelDirectProject.Status.STORYBOARD_RUNNING,
+                    NovelDirectProject.Status.CHECKING,
+                    NovelDirectProject.Status.ASSETS_RUNNING,
+                    NovelDirectProject.Status.COMFY_BOOTING,
+                    NovelDirectProject.Status.PRODUCTION_RUNNING);
+
+    /**
+     * 删除一条历史任务（2026-10-11 新增）。
+     *
+     * <p>两点刻意保守：
+     * <ol>
+     *   <li>进行中的任务默认拒绝（后台线程还在跑，删了会被写回），需 force=true；</li>
+     *   <li><b>不动磁盘</b>——{@code projectDir} 下的成片/素材是项目资产，删除不可逆，
+     *       只在响应里回给前端提示，由用户自行处置。</li>
+     * </ol>
+     */
+    @Transactional
+    public Map<String, Object> delete(Long id, boolean force) {
+        NovelDirectProject p = repo.findById(id)
+                .orElseThrow(() -> new IllegalArgumentException("任务不存在：id=" + id));
+        NovelDirectProject.Status st = p.getStatus();
+        if (RUNNING_STATUS.contains(st) && !force) {
+            throw new IllegalStateException("任务正在运行（" + st.name()
+                    + "），删除会打断后台执行。确需删除请勾选「强制删除」");
+        }
+        String dir = p.getProjectDir();
+        repo.delete(p);
+        log.info("[novel-direct] 删除任务 id={} status={} force={} dir={}", id, st, force, dir);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("deleted", id);
+        out.put("status", st == null ? "" : st.name());
+        // 磁盘目录一律不删（不可逆），回给前端提示用户自行清理
+        out.put("projectDir", dir == null ? "" : dir);
+        out.put("dirRemoved", false);
         return out;
     }
 

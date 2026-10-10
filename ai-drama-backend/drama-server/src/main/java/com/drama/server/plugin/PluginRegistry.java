@@ -53,6 +53,17 @@ public class PluginRegistry {
     @Value("${drama.plugins-dir:./plugins}")
     private String pluginsDir;
 
+    /**
+     * 是否装载 mock 插件（2026-10-11 新增；默认档 false，demo 档 true）。
+     *
+     * <p>动机：默认档跑完 11 道工序得到的是 **180 字节无音轨的假成片**、伪造 permalink 的
+     * 假发布、Random 造的假指标——它比"跑不出来"更贵，因为看不见的假成功会掩盖真问题
+     * （生产库 18 条 drama_project 全部 FAILED 且全部停在 COMPOSE，就是这个机制的代价）。
+     * 关掉之后缺 provider 就是**显式失败**，符合「显式失败优于静默降级」。
+     */
+    @Value("${drama.plugins.allow-mock:false}")
+    private boolean allowMock;
+
     @Value("${drama.model.provider:mock}")
     private String startupProvider;
 
@@ -126,8 +137,21 @@ public class PluginRegistry {
         kernel.markAvailableProviders(availableProviderIds());
         kernel.markStartupProvider(startupProvider);
 
+        int skippedMock = 0;
         for (PluginWrapper wrapper : pluginManager.getPlugins()) {
+            if (!allowMock && isMockPlugin(wrapper.getPluginId())) {
+                // 不 start ⇒ 不登记任何 Extension ⇒ 该能力本档"没有 provider"，
+                // 调用时显式失败，而不是静默拿到假数据
+                log.info("[plugin] 跳过 mock 插件 {}（drama.plugins.allow-mock=false，"
+                        + "默认档不允许假产出；demo 档会重新打开）", wrapper.getPluginId());
+                skippedMock++;
+                continue;
+            }
             startPlugin(wrapper);
+        }
+        if (skippedMock > 0) {
+            log.warn("[plugin] 本档未装载 {} 个 mock 插件 ⇒ 只有真实 provider 的能力可用；"
+                    + "未接真实 provider 的工序会**显式失败**而不是出假件", skippedMock);
         }
 
         // ★ 必须在**插件全部装载之后**才切模型层：switchModelLayer 是靠
@@ -168,6 +192,14 @@ public class PluginRegistry {
                         + "全部能力仍按各自基线路由", provider);
             }
         }
+    }
+
+    /**
+     * mock 插件判定：PF4J 插件 id 形如 {@code drama.mock-media} / {@code drama.mock-script}
+     * （注意**不是**以 "mock" 开头，是 {@code drama.mock-*}），所以只能按"包含 mock"判。
+     */
+    private boolean isMockPlugin(String pluginId) {
+        return pluginId != null && pluginId.toLowerCase().contains("mock");
     }
 
     private boolean isRealProvider(String provider) {

@@ -39,6 +39,11 @@ drama:
   # 插件目录：相对**运行目录**，且 PF4J 只扫根层
   # ⇒ 必须在 drama-server/ 下启动（仓库根目录启动会加载到 0 个插件）
   plugins-dir: ./plugins
+  # ★ 2026-10-11：是否装载 mock 插件（id 含 "mock"，如 drama.mock-media / drama.mock-script）。
+  #   生产档**关**：假产出（180B 无音轨的成片、伪造 permalink 的发布、Random 造的指标）
+  #   比"没有产出"更贵——它会让人以为跑通了。关掉后缺 provider 就是显式失败，符合
+  #   「显式失败优于静默降级」。demo 档在 application-demo.yml 里重新打开。
+  allow-mock: false
   data-dir: ./data
   model:
     # 启动 provider：推导出"启动态路由"。mock 时为 mock-media / mock-script …

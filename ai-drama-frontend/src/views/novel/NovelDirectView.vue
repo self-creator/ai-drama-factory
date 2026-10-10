@@ -254,19 +254,38 @@
         <el-card shadow="never">
           <template #header>
             <b>历史任务</b>
-            <span class="hint ml8">按创建时间倒序，最新任务在最前</span>
+            <span class="hint ml8">按创建时间倒序，最新在最前；带 ⟳ 的是正在跑的任务</span>
             <el-button size="small" text type="primary" style="float:right;" @click="loadHistory">刷新</el-button>
           </template>
           <el-table :data="history" size="small" @row-click="openHistory">
             <el-table-column prop="id" label="#" width="60" />
             <el-table-column prop="title" label="标题" min-width="140" />
-            <el-table-column prop="status" label="状态" width="110" />
+            <el-table-column prop="status" label="状态" width="160">
+              <template #default="{ row }">
+                <el-tag size="small" :type="statusType(row.status)" :effect="isRunning(row.status) ? 'dark' : 'light'">
+                  {{ isRunning(row.status) ? '⟳ ' : '' }}{{ statusTextOf(row.status) }}
+                </el-tag>
+              </template>
+            </el-table-column>
             <el-table-column prop="checkOverall" label="自校验" width="90" />
-            <el-table-column prop="summary" label="摘要" min-width="240" show-overflow-tooltip />
+            <el-table-column prop="summary" label="摘要" min-width="200" show-overflow-tooltip />
+            <el-table-column prop="createdAt" label="创建时间" width="170">
+              <template #default="{ row }">{{ fmtTime(row.createdAt) }}</template>
+            </el-table-column>
+            <el-table-column label="操作" width="80" align="center">
+              <template #default="{ row }">
+                <el-button size="small" text type="danger" @click.stop="onDeleteHistory(row)">删除</el-button>
+              </template>
+            </el-table-column>
+            <template #empty>
+              <span class="hint">暂无历史任务</span>
+            </template>
           </el-table>
-          <el-pagination v-if="historyTotal > historyPage.size" layout="prev, pager, next" :total="historyTotal"
-            :page-size="historyPage.size" v-model:current-page="historyPage.page" @current-change="loadHistory"
-            class="mt8" />
+          <el-pagination v-if="historyTotal > 0" class="mt8" background
+            layout="total, sizes, prev, pager, next, jumper" :total="historyTotal"
+            :page-sizes="[10, 20, 50, 100]" :page-size="historyPage.size"
+            v-model:current-page="historyPage.page" @current-change="loadHistory"
+            @size-change="onHistorySizeChange" />
         </el-card>
       </el-tab-pane>
     </el-tabs>
@@ -307,7 +326,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { novelDirectApi } from '@/api/novelDirect'
 import PageHeader from '@/components/PageHeader.vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 
 const activeTab = ref('gen')
 
@@ -326,12 +345,45 @@ const page = ref(1)
 const pageSize = 8
 let timer = null
 
-const statusText = computed(() => ({
-  PENDING: '排队中', SCREENPLAY_RUNNING: 'AI 编剧中', SCREENPLAY_DONE: '编剧已就绪，待你确认',
-  STORYBOARD_RUNNING: 'AI 分镜拆分中', RUNNING: 'AI 编剧与分镜拆分中', CHECKING: 'prodline 引擎自校验中',
-  ASSETS_RUNNING: '角色卡/场景图生成中', COMFY_BOOTING: '成片模块启动中（自动继续，勿重复点击）',
-  PRODUCTION_RUNNING: '分镜成片生产中',
-}[task.value?.status] || ''))
+// ── 状态中文文案 ────────────────────────────────────────────
+// 后端存的是枚举名，列表里统一转中文；带 ⟳ 前缀的是「进行中」。
+const STATUS_TEXT = {
+  PENDING: '排队中',
+  SCREENPLAY_RUNNING: 'AI 编剧中',
+  SCREENPLAY_DONE: '编剧已就绪，待确认',
+  STORYBOARD_RUNNING: 'AI 分镜拆分中',
+  RUNNING: 'AI 编剧与分镜拆分中',
+  CHECKING: '自校验中',
+  DONE: '待确认',
+  CONFIRMED: '已确认',
+  ASSETS_RUNNING: '素材生成中',
+  ASSETS_DONE: '素材待验收',
+  COMFY_BOOTING: '成片模块启动中',
+  PRODUCTION_RUNNING: '成片生产中',
+  PRODUCTION_DONE: '成片已完成',
+  FAILED: '失败',
+  PRODUCTION_FAILED: '成片失败',
+}
+// 进行中：删除会打断后台线程，列表要标出来、删除要二次确认
+const RUNNING_STATUS = new Set([
+  'PENDING', 'SCREENPLAY_RUNNING', 'STORYBOARD_RUNNING', 'RUNNING',
+  'CHECKING', 'ASSETS_RUNNING', 'COMFY_BOOTING', 'PRODUCTION_RUNNING',
+])
+const isRunning = (s) => RUNNING_STATUS.has(s)
+const statusTextOf = (s) => STATUS_TEXT[s] || s || '—'
+/** 后端给的是 Instant（UTC 带 T/Z），转本地时间；空值显示 — */
+const fmtTime = (v) => {
+  if (!v || v === 'null') return '—'
+  const d = new Date(v)
+  return isNaN(d.getTime()) ? String(v).slice(0, 19) : d.toLocaleString('zh-CN', { hour12: false })
+}
+const statusType = (s) =>
+  isRunning(s) ? 'warning'
+    : (s === 'FAILED' || s === 'PRODUCTION_FAILED') ? 'danger'
+      : (s === 'CONFIRMED' || s === 'PRODUCTION_DONE') ? 'success'
+        : 'info'
+
+const statusText = computed(() => statusTextOf(task.value?.status) === '—' ? '' : statusTextOf(task.value?.status))
 
 const allAssets = computed(() => [
   ...((detail.value?.assets?.cards) || []),
@@ -508,6 +560,8 @@ async function onCreate() {
     task.value = { id, status: 'PENDING' }
     detail.value = null
     confirmResult.value = null
+    // 新任务排在最前，回第 1 页并刷新，免得列表里看不到刚建的
+    await loadHistory(1)
     await poll(id)
   } finally {
     creating.value = false
@@ -641,10 +695,58 @@ async function openHistory(row) {
   confirmResult.value = null
 }
 
-async function loadHistory() {
-  const r = await novelDirectApi.list(historyPage.value.page, historyPage.value.size)
-  history.value = r.items || []
-  historyTotal.value = r.total || 0
+/** 取历史任务列表（可传页码；不传则用当前页）。 */
+async function loadHistory(p) {
+  if (typeof p === 'number') historyPage.value.page = p
+  try {
+    const r = await novelDirectApi.list(historyPage.value.page, historyPage.value.size)
+    history.value = r.items || []
+    historyTotal.value = r.total || 0
+    // 页码越界（比如删光了最后一页）自动退回最后一页
+    if (history.value.length === 0 && historyPage.value.page > 1) {
+      historyPage.value.page = Math.max(1, Math.ceil(historyTotal.value / historyPage.value.size) || 1)
+      const r2 = await novelDirectApi.list(historyPage.value.page, historyPage.value.size)
+      history.value = r2.items || []
+    }
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.message || e.message || '历史任务加载失败')
+  }
+}
+
+function onHistorySizeChange(size) {
+  historyPage.value.size = size
+  historyPage.value.page = 1
+  loadHistory()
+}
+
+/** 删除一条历史任务。进行中的要二次确认并带 force=true；磁盘目录一律保留。 */
+async function onDeleteHistory(row) {
+  const running = isRunning(row.status)
+  const name = row.title || ('#' + row.id)
+  try {
+    await ElMessageBox.confirm(
+      running
+        ? `《${name}》正在「${statusTextOf(row.status)}」，删除会打断后台执行。确定强制删除？`
+        : `确定删除《${name}》？只删除这条记录，已落盘的素材/成片目录会保留。`,
+      running ? '强制删除' : '删除确认',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消', confirmButtonClass: 'el-button--danger' },
+    )
+  } catch {
+    return // 用户取消
+  }
+  try {
+    const r = await novelDirectApi.remove(row.id, running)
+    ElMessage.success('已删除任务 #' + row.id + (r?.projectDir ? `（磁盘目录保留：${r.projectDir}）` : ''))
+    // 若删掉的正是当前打开的任务，顺手清空详情，避免残留一个已不存在的 id
+    if (detail.value?.id === row.id) {
+      detail.value = null
+      task.value = null
+      confirmResult.value = null
+    }
+    await loadHistory()
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.message || e.message || '删除失败')
+  }
 }
 
 function shotRowClass({ row }) {

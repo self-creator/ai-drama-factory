@@ -36,6 +36,9 @@ spring:
 drama:
   # 演示档产物单独存放：./data-demo（相对运行目录 drama-server/）
   data-dir: ./data-demo
+  # ★ 演示档**开** mock 插件：这一档存在的意义就是"把 11 道工序一路跑到 COMPLETED"，
+  #   默认档已在 application.yml 里关掉（假产出比没有产出更贵）。
+  allow-mock: true
   billing:
     # ★ 演示档：显式打开"模拟支付"通道。
     #   指的是：POST /credits/topup 下单即标记 PAID 并立刻到账；订阅套餐的"首月赠送"

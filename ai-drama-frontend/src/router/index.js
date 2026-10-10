@@ -65,25 +65,29 @@ const routes = [
       },
 
       // ---------------- ③ 发布：把成片推出去 ----------------
+      // ★ 2026-10-11 隐藏：生产库 distribution_record = 0 行，且 3/4 平台是 mock 假发布
+      //   （伪造 permalink）、真实插件 publish() 恒失败 ⇒ 留着只会误导。
+      //   路由保留（可直接输地址进），只是不出现在侧边栏。
       {
         path: 'distributions',
         name: 'distributions',
         component: () => import('@/views/distribution/DistributionList.vue'),
-        meta: { title: '分发管理', icon: 'Promotion', group: '③ 发布' },
+        meta: { title: '分发管理', icon: 'Promotion', group: '③ 发布', hidden: true },
       },
       {
         path: 'accounts',
         name: 'accounts',
         component: () => import('@/views/account/AccountList.vue'),
-        meta: { title: '矩阵账号', icon: 'Avatar', group: '③ 发布' },
+        meta: { title: '矩阵账号', icon: 'Avatar', group: '③ 发布', hidden: true },
       },
 
       // ---------------- ④ 反馈：数据回流，反哺下一轮调研 ----------------
+      // ★ 隐藏：生产库 analytics_snapshot / analytics_dropoff = 0 行，唯一 provider 是造数
       {
         path: 'analytics',
         name: 'analytics',
         component: () => import('@/views/analytics/AnalyticsView.vue'),
-        meta: { title: '数据分析', icon: 'TrendCharts', group: '④ 反馈' },
+        meta: { title: '数据分析', icon: 'TrendCharts', group: '④ 反馈', hidden: true },
       },
       {
         path: 'notifications',
@@ -105,11 +109,12 @@ const routes = [
         component: () => import('@/views/billing/BillingView.vue'),
         meta: { title: '订阅与计费', icon: 'Wallet', group: '配置与管理' },
       },
+      // ★ 隐藏：单人使用（app_team = 1、app_user 仅 3 个 09-25 建的种子账号）
       {
         path: 'team',
         name: 'team',
         component: () => import('@/views/team/TeamView.vue'),
-        meta: { title: '团队协作', icon: 'UserFilled', group: '配置与管理' },
+        meta: { title: '团队协作', icon: 'UserFilled', group: '配置与管理', hidden: true },
       },
       {
         path: 'admin',
