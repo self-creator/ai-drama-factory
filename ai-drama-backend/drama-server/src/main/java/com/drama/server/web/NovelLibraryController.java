@@ -27,12 +27,17 @@ import java.util.Map;
 public class NovelLibraryController {
 
     private final NovelLibraryRepo repo;
+    private final com.drama.server.service.NovelDirectService novelService;
 
-    public NovelLibraryController(NovelLibraryRepo repo) {
+    public NovelLibraryController(NovelLibraryRepo repo, com.drama.server.service.NovelDirectService novelService) {
         this.repo = repo;
+        this.novelService = novelService;
     }
 
     public record SaveBody(String title, String content, String theme, String provider) {
+    }
+
+    public record ContinueBody(String model) {
     }
 
     /** 列表（新→旧，分页）：不含正文，带摘要省流量。 */
@@ -48,8 +53,14 @@ public class NovelLibraryController {
             m.put("title", b.getTitle());
             m.put("theme", b.getTheme());
             m.put("provider", b.getProvider());
-            m.put("chars", b.getContent() == null ? 0 : b.getContent().length());
-            m.put("preview", b.getContent() == null ? "" : b.getContent().substring(0, Math.min(120, b.getContent().length())));
+            m.put("mode", b.getMode());
+            m.put("chapterCount", b.getChapterCount());
+            m.put("plannedChapters", b.getPlannedChapters());
+            String src = (b.getContent() == null || b.getContent().isBlank())
+                    ? (b.getOutline() == null ? "" : b.getOutline())
+                    : b.getContent();
+            m.put("chars", src.length());
+            m.put("preview", src.substring(0, Math.min(120, src.length())));
             m.put("createdAt", b.getCreatedAt() == null ? null : b.getCreatedAt().toString());
             return m;
         }).toList();
@@ -60,7 +71,7 @@ public class NovelLibraryController {
         return out;
     }
 
-    /** 详情（全文）。 */
+    /** 详情（全文 + 章节结构）。 */
     @GetMapping("/{id}")
     public Map<String, Object> detail(@PathVariable Long id) {
         CurrentUser.require();
@@ -69,10 +80,23 @@ public class NovelLibraryController {
         m.put("id", b.getId());
         m.put("title", b.getTitle());
         m.put("content", b.getContent());
+        m.put("outline", b.getOutline());
+        m.put("chaptersJson", b.getChaptersJson());
+        m.put("chapterCount", b.getChapterCount());
+        m.put("plannedChapters", b.getPlannedChapters());
+        m.put("mode", b.getMode());
         m.put("theme", b.getTheme());
         m.put("provider", b.getProvider());
         m.put("createdAt", b.getCreatedAt() == null ? null : b.getCreatedAt().toString());
         return m;
+    }
+
+    /** 按大纲续写下一章。 */
+    @PostMapping("/{id}/continue-chapter")
+    public Map<String, Object> continueChapter(@PathVariable Long id, @RequestBody(required = false) ContinueBody body) {
+        CurrentUser.require();
+        String model = body == null ? null : body.model();
+        return novelService.continueChapter(id, model);
     }
 
     /** 手动保存（用户粘贴/改稿后自行入库）。 */
@@ -87,6 +111,7 @@ public class NovelLibraryController {
         b.setContent(body.content());
         b.setTheme(body.theme());
         b.setProvider(body.provider() == null ? "manual" : body.provider());
+        b.setMode("short");
         b = repo.save(b);
         return Map.of("id", b.getId(), "title", b.getTitle());
     }

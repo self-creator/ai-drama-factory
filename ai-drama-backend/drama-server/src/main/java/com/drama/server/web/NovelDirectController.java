@@ -33,14 +33,17 @@ public class NovelDirectController {
     public record CreateBody(String title, String novelText) {
     }
 
-    /** AI 直出小说：theme 可空（模型自定题材），model 可空（默认千问），同步返回 {title, novel}（30~120 秒）。 */
-    public record GenNovelBody(String theme, String model) {
+    /** AI 直出小说：theme 可空（模型自定题材），model 可空（默认千问），mode=full/outline，同步返回 {title, novel, mode}。 */
+    public record GenNovelBody(String theme, String model, String mode) {
     }
 
     @PostMapping("/generate-novel")
     public Map<String, Object> generateNovel(@RequestBody GenNovelBody body) {
         CurrentUser.require();
-        return service.generateNovel(body == null ? null : body.theme(), body == null ? null : body.model());
+        String theme = body == null ? null : body.theme();
+        String model = body == null ? null : body.model();
+        String mode = body == null ? null : body.mode();
+        return service.generateNovel(theme, model, mode);
     }
 
     /** 用户确认编剧（触发第二段分镜拆分）。 */

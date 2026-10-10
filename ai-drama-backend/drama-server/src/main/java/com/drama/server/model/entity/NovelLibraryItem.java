@@ -41,10 +41,31 @@ public class NovelLibraryItem {
     @Column(length = 20)
     private String provider;
 
+    /** 生成模式：short=完整短篇；serial=先大纲再分章续写。 */
+    @Column(length = 20)
+    private String mode = "short";
+
+    /** 大纲正文（serial 模式时存放完整大纲+人设+章纲）。 */
+    @Column(columnDefinition = "text")
+    private String outline;
+
+    /** 已生成章节列表，JSON 数组，每项 {chapter, title, content, words}。 */
+    @Column(columnDefinition = "text")
+    private String chaptersJson = "[]";
+
+    /** 已生成章节数。 */
+    private Integer chapterCount = 0;
+
+    /** 大纲里规划的总章数（模型自报，可编辑/可空）。 */
+    private Integer plannedChapters;
+
     private Instant createdAt;
 
     @PrePersist
     void prePersist() {
         createdAt = Instant.now();
+        if (mode == null) mode = "short";
+        if (chaptersJson == null) chaptersJson = "[]";
+        if (chapterCount == null) chapterCount = 0;
     }
 }

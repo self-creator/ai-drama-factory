@@ -395,38 +395,182 @@ public class NovelDirectService {
     private String localLlmModel;
 
     /**
-     * 用 AI 生成一篇短剧小说：主题/梗概可为空（模型自定题材），model 可空（用配置默认=千问）。
-     * 默认走本机 llama.cpp（Qwen3.8-27B，慢但免费：2800 字约 30~50 分钟）；
-     * 本机服务未启动/不可达时自动回落云端硅基流动（约 1~2 分钟）。
-     * 同步返回，返回体带 provider 字段标注实际用了哪个。
+     * 用 AI 生成小说。
+     * mode=full（默认）：直接输出完整短篇小说（1500~3000 字）。
+     * mode=outline：输出大纲+人设+章纲，并标注总章数，为后续分章续写服务。
+     * 默认走本机 llama.cpp，不可达时回落云端硅基流动。生成完自动停本地 llama-server 释放显存。
      */
-    public Map<String, Object> generateNovel(String theme, String model) {
-        String system = "你是资深短剧小说作者。根据用户给的主题或梗概，直接输出一篇完整的短篇小说正文，"
-                + "要求：1500~3000 字；强戏剧冲突、有对白、有反转和悬念钩子，人物不超过 4 个且性格鲜明，"
-                + "场景集中适合短剧改编。第一行用《xxx》给出标题，之后直接是正文，不要任何解释性文字。";
-        String user = (theme == null || theme.isBlank()) ? "题材自定，写一个有爽感的短剧小说。" : theme;
+    public Map<String, Object> generateNovel(String theme, String model, String mode) {
+        String m = (mode == null || mode.isBlank()) ? "full" : mode.trim().toLowerCase();
+        String system, user;
+        if ("outline".equals(m)) {
+            system = "你是资深网络小说策划。根据用户给的主题或梗概，输出一份可直接用于分章续写的完整大纲。\n"
+                    + "第一行用《xxx》给出书名；正文必须包含：\n"
+                    + "1) 一句话梗概；\n"
+                    + "2) 主要人物（名字、人设、彼此关系，后续章节必须严格保持一致）；\n"
+                    + "3) 分章规划：每章用「第N章 · 章节标题」开头，写明本章钩子、核心冲突、悬念/反转；\n"
+                    + "4) 最后另起一行写「【总章数：N】」（N 为阿拉伯数字）。\n"
+                    + "只输出大纲本身，不要解释。";
+            user = (theme == null || theme.isBlank()) ? "题材自定，写一本有爽感、适合短剧改编的网络小说大纲。" : theme;
+        } else {
+            system = "你是资深短剧小说作者。根据用户给的主题或梗概，直接输出一篇完整的短篇小说正文，"
+                    + "要求：1500~3000 字；强戏剧冲突、有对白、有反转和悬念钩子，人物不超过 4 个且性格鲜明，"
+                    + "场景集中适合短剧改编。第一行用《xxx》给出标题，之后直接是正文，不要任何解释性文字。";
+            user = (theme == null || theme.isBlank()) ? "题材自定，写一个有爽感的短剧小说。" : theme;
+        }
 
-        // 本地优先（除非显式配置 provider=cloud 或请求级 model 指定了云端模型名）
-        // finally 里把自动拉起的 llama-server 停掉：写作显存用完即释放（出图/出片用）
         String provider = llmProvider == null ? "local" : llmProvider.trim().toLowerCase();
+        String raw;
+        String usedProvider;
         if (!"cloud".equals(provider) && (model == null || model.isBlank())) {
             try {
-                Map<String, Object> out = callLocalLlm(system, user);
-                out.put("provider", "local");
-                return saveToLibrary(out, theme);
+                raw = completeLocalRaw(system, user);
+                usedProvider = "local";
             } catch (Exception e) {
-                // 本地未启动且自动拉起失败 / 推理失败 → 回落云端
                 System.out.println("[generateNovel] 本地千问不可用（" + e.getMessage() + "），回落云端硅基流动");
+                raw = completeCloudRaw(system, user, model);
+                usedProvider = "cloud";
             } finally {
                 shutdownLocalLlm();
             }
+        } else {
+            raw = completeCloudRaw(system, user, model);
+            usedProvider = "cloud";
         }
-        Map<String, Object> out = callCloudLlm(system, user, model);
-        out.put("provider", "cloud");
+
+        Map<String, Object> out = extractTitleAndNovel(raw, null);
+        out.put("provider", usedProvider);
+        if ("outline".equals(m)) {
+            out.put("mode", "serial");
+            out.put("plannedChapters", parsePlannedChapters(raw));
+        } else {
+            out.put("mode", "short");
+        }
         return saveToLibrary(out, theme);
     }
 
-    /** AI 生成的小说自动入小说库（失败不阻塞返回，只是少了一条可复用记录）。 */
+    /** 按大纲续写下一章，保证人设/伏笔/角色名连续。 */
+    public Map<String, Object> continueChapter(Long libraryId, String model) {
+        com.drama.server.model.entity.NovelLibraryItem item = novelLibraryRepo.findById(libraryId)
+                .orElseThrow(() -> new IllegalArgumentException("小说不存在: " + libraryId));
+        String outline = item.getOutline();
+        if (outline == null || outline.isBlank()) {
+            throw new IllegalStateException("该小说没有大纲，无法续写；请先用「先出大纲」模式生成");
+        }
+
+        int next = (item.getChapterCount() == null ? 0 : item.getChapterCount()) + 1;
+        List<Map<String, Object>> chapters = readChapters(item);
+
+        StringBuilder user = new StringBuilder();
+        user.append("书名：").append(item.getTitle()).append("\n\n");
+        user.append("大纲与人设（必须严格遵守）：\n").append(truncate(outline, 3500)).append("\n\n");
+        if (!chapters.isEmpty()) {
+            Map<String, Object> last = chapters.get(chapters.size() - 1);
+            user.append("上一章末尾（承上启下，不要重复）：\n")
+                    .append(truncateEnd(String.valueOf(last.get("content")), 2000)).append("\n\n");
+        }
+        user.append("请创作第 ").append(next).append(" 章。要求：\n")
+                .append("1) 严格使用大纲里的人名、关系、设定，不得更换角色名或场景；\n")
+                .append("2) 有戏剧冲突、对白、钩子，适合短剧画面化；\n")
+                .append("3) 第一行用《第 ").append(next).append(" 章 · xxx》给出本章标题，正文后直接跟「【本章完】」；\n")
+                .append("4) 不要解释，不要写小结。");
+
+        String system = "你是资深网络小说作者。严格按大纲和上一章末尾续写，保持人设、角色名、伏笔一致。只输出本章正文。";
+
+        String provider = llmProvider == null ? "local" : llmProvider.trim().toLowerCase();
+        String raw;
+        String usedProvider;
+        if (!"cloud".equals(provider) && (model == null || model.isBlank())) {
+            try {
+                raw = completeLocalRaw(system, user.toString());
+                usedProvider = "local";
+            } catch (Exception e) {
+                System.out.println("[continueChapter] 本地千问不可用（" + e.getMessage() + "），回落云端硅基流动");
+                raw = completeCloudRaw(system, user.toString(), model);
+                usedProvider = "cloud";
+            } finally {
+                shutdownLocalLlm();
+            }
+        } else {
+            raw = completeCloudRaw(system, user.toString(), model);
+            usedProvider = "cloud";
+        }
+
+        Map<String, Object> parsed = extractTitleAndNovel(raw, "第 " + next + " 章");
+        String chapterTitle = String.valueOf(parsed.get("title"));
+        String chapterText = String.valueOf(parsed.get("novel"));
+        if (chapterText.isBlank()) {
+            throw new IllegalStateException("模型返回空内容，续写失败");
+        }
+
+        Map<String, Object> chapter = new LinkedHashMap<>();
+        chapter.put("chapter", next);
+        chapter.put("title", chapterTitle);
+        chapter.put("content", chapterText);
+        chapter.put("words", chapterText.length());
+        chapters.add(chapter);
+        item.setChaptersJson(Json.write(chapters));
+        item.setChapterCount(next);
+        item.setContent(buildManuscript(item));
+        item.setProvider(usedProvider);
+        novelLibraryRepo.save(item);
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("libraryId", libraryId);
+        out.put("chapter", next);
+        out.put("title", chapterTitle);
+        out.put("content", chapterText);
+        out.put("totalWords", chapterText.length());
+        out.put("provider", usedProvider);
+        out.put("mode", "serial");
+        out.put("chapterCount", next);
+        out.put("plannedChapters", item.getPlannedChapters());
+        return out;
+    }
+
+    private List<Map<String, Object>> readChapters(com.drama.server.model.entity.NovelLibraryItem item) {
+        try {
+            Object v = Json.read(item.getChaptersJson());
+            if (v instanceof List<?> list) {
+                List<Map<String, Object>> res = new ArrayList<>();
+                for (Object o : list) {
+                    if (o instanceof Map<?, ?> m) {
+                        @SuppressWarnings("unchecked")
+                        Map<String, Object> cast = (Map<String, Object>) m;
+                        res.add(cast);
+                    }
+                }
+                return res;
+            }
+        } catch (Exception ignore) { }
+        return new ArrayList<>();
+    }
+
+    private String buildManuscript(com.drama.server.model.entity.NovelLibraryItem item) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("《").append(item.getTitle()).append("》\n\n");
+        if (item.getOutline() != null) sb.append(item.getOutline()).append("\n\n");
+        for (Map<String, Object> ch : readChapters(item)) {
+            sb.append("## ").append(ch.get("title")).append("\n\n")
+              .append(ch.get("content")).append("\n\n");
+        }
+        return sb.toString();
+    }
+
+    private Integer parsePlannedChapters(String raw) {
+        if (raw == null) return null;
+        var m = java.util.regex.Pattern.compile("【总章数[：:]\\s*(\\d+)\\s*】").matcher(raw);
+        if (m.find()) {
+            try { return Integer.parseInt(m.group(1)); } catch (Exception ignore) {}
+        }
+        var m2 = java.util.regex.Pattern.compile("共\\s*(?:计划?)?\\s*(\\d+)\\s*章").matcher(raw);
+        if (m2.find()) {
+            try { return Integer.parseInt(m2.group(1)); } catch (Exception ignore) {}
+        }
+        return null;
+    }
+
+    /** AI 生成的小说自动入小说库（失败不阻塞返回）。 */
     private Map<String, Object> saveToLibrary(Map<String, Object> out, String theme) {
         try {
             com.drama.server.model.entity.NovelLibraryItem lib = new com.drama.server.model.entity.NovelLibraryItem();
@@ -434,12 +578,28 @@ public class NovelDirectService {
             lib.setContent(String.valueOf(out.get("novel")));
             lib.setTheme(theme);
             lib.setProvider(String.valueOf(out.get("provider")));
+            String mode = String.valueOf(out.getOrDefault("mode", "short"));
+            lib.setMode(mode);
+            if ("serial".equals(mode)) {
+                lib.setOutline(lib.getContent());
+                lib.setChaptersJson("[]");
+                lib.setChapterCount(0);
+                Object planned = out.get("plannedChapters");
+                if (planned instanceof Integer) lib.setPlannedChapters((Integer) planned);
+                else if (planned instanceof Number) lib.setPlannedChapters(((Number) planned).intValue());
+            }
             lib = novelLibraryRepo.save(lib);
             out.put("libraryId", lib.getId());
         } catch (Exception e) {
             System.out.println("[generateNovel] 小说入库失败（不影响返回）：" + e.getMessage());
         }
         return out;
+    }
+
+    /** 取字符串末尾最多 max 个字符。 */
+    private String truncateEnd(String s, int max) {
+        if (s == null) return "";
+        return s.length() <= max ? s : s.substring(s.length() - max);
     }
 
     /** 本地 llama-server 健康检查（秒级返回，不会阻塞）。 */
@@ -516,12 +676,12 @@ public class NovelDirectService {
         }
     }
 
-    /** 本机 llama.cpp /completion + 手拼 ChatML（空 think 块关深度思考，见 local-qwen-novel skill 坑 2）。 */
-    private Map<String, Object> callLocalLlm(String system, String user) throws java.io.IOException {
+    /** 本地 raw：只返回模型原始文本。 */
+    private String completeLocalRaw(String system, String user) throws java.io.IOException {
         ensureLocalLlm();
         String prompt = "<|im_start|>system\n" + system + "<|im_end|>\n"
                 + "<|im_start|>user\n" + user + "<|im_end|>\n"
-                + "<|im_start|>assistant\n<think>\n\n</think>\n\n";
+                + "<|im_start|>assistant\n<thinking>\n\n</thinking>\n\n";
         String body = Json.write(Map.of(
                 "prompt", prompt,
                 "n_predict", -1,
@@ -548,11 +708,11 @@ public class NovelDirectService {
         Map<String, Object> root = Json.readObject(resp.body());
         String novel = String.valueOf(root.get("content"));
         if (novel.isBlank()) throw new java.io.IOException("本地推理返回空内容");
-        return extractTitleAndNovel(novel, null);
+        return novel;
     }
 
-    /** 云端硅基流动 /v1/chat/completions（原实现）。 */
-    private Map<String, Object> callCloudLlm(String system, String user, String model) {
+    /** 云端 raw：只返回模型原始文本。 */
+    private String completeCloudRaw(String system, String user, String model) {
         if (silflowKey == null || silflowKey.isBlank()) {
             throw new IllegalStateException("未配置大模型 API Key（drama.model.silflow.api-key）");
         }
@@ -582,10 +742,18 @@ public class NovelDirectService {
             content = ((Map<?, ?>) content).get("message");
             String novel = String.valueOf(((Map<?, ?>) content).get("content"));
             if (novel.isBlank()) throw new IllegalStateException("大模型返回空内容");
-            return extractTitleAndNovel(novel, null);
+            return novel;
         } catch (java.io.IOException | java.lang.InterruptedException e) {
             throw new IllegalStateException("大模型调用异常：" + e.getMessage(), e);
         }
+    }
+
+    private Map<String, Object> callLocalLlm(String system, String user) throws java.io.IOException {
+        return extractTitleAndNovel(completeLocalRaw(system, user), null);
+    }
+
+    private Map<String, Object> callCloudLlm(String system, String user, String model) {
+        return extractTitleAndNovel(completeCloudRaw(system, user, model), null);
     }
 
     /** 《标题》提取 + 返回体组装。 */

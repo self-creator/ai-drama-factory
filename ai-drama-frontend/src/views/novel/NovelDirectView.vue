@@ -10,12 +10,16 @@
           <template #header><b>① 给主旨，出小说</b><span class="hint ml8">留空则由千问自定题材；本地千问自动启动、写完自动释放显存</span></template>
           <div class="gen-input-row">
             <el-input v-model="novelTheme" placeholder="（可选）主旨/梗概，如：雨夜天台，两个陌生人因为一把伞相识，藏着共同秘密" />
-            <el-select v-model="novelProvider" style="width:200px;flex-shrink:0;">
+            <el-select v-model="novelMode" style="width:140px;flex-shrink:0;">
+              <el-option label="完整短篇" value="full" />
+              <el-option label="先出大纲" value="outline" />
+            </el-select>
+            <el-select v-model="novelProvider" style="width:180px;flex-shrink:0;">
               <el-option label="本地千问 27B（默认）" value="local" />
               <el-option label="云端 Qwen2.5-72B（快）" value="cloud" />
             </el-select>
             <el-button type="primary" :loading="genNoveling" @click="onGenNovel" style="flex-shrink:0;">
-              {{ genNoveling ? (usingLocal ? '本地千问写作中…（约30~50分钟）' : '云端写作中…') : '生成小说' }}
+              {{ genNoveling ? (usingLocal ? '本地千问写作中…（约30~50分钟）' : '云端写作中…') : (novelMode === 'outline' ? '生成大纲' : '生成小说') }}
             </el-button>
           </div>
         </el-card>
@@ -26,12 +30,18 @@
             <b>② 生成结果</b>
             <el-tag :type="genResult.provider === 'local' ? 'success' : 'info'" size="small" class="ml8">
               {{ genResult.provider === 'local' ? '本地千问' : '云端' }}</el-tag>
+            <el-tag v-if="genResult.mode === 'serial'" type="warning" size="small" class="ml8">大纲模式</el-tag>
             <span class="hint ml8">已自动存入小说库（可修改后再用）</span>
           </template>
           <el-input v-model="genResult.title" placeholder="标题" maxlength="100" class="mb8" />
           <el-input v-model="genResult.novel" type="textarea" :rows="14" />
           <div class="actions">
-            <el-button type="success" @click="useResultToAdapt">用这篇生成编剧</el-button>
+            <el-button v-if="genResult.mode === 'serial'" type="primary" :loading="genChaptering" @click="onContinueResult">
+              续写第 {{ (genResult.chapterCount || 0) + 1 }} 章
+            </el-button>
+            <el-button type="success" @click="useResultToAdapt">
+              {{ genResult.mode === 'serial' ? '用当前手稿生成编剧' : '用这篇生成编剧' }}
+            </el-button>
             <span class="hint">{{ (genResult.novel || '').length }} 字</span>
           </div>
         </el-card>
@@ -44,6 +54,14 @@
           </template>
           <el-table :data="library" size="small" v-loading="libraryLoading">
             <el-table-column prop="title" label="标题" min-width="160" show-overflow-tooltip />
+            <el-table-column label="进度" width="120">
+              <template #default="{ row }">
+                <el-tag v-if="row.mode === 'serial'" size="small" type="warning">
+                  第 {{ row.chapterCount || 0 }} / {{ row.plannedChapters || '?' }} 章
+                </el-tag>
+                <el-tag v-else size="small" type="info">完整短篇</el-tag>
+              </template>
+            </el-table-column>
             <el-table-column prop="chars" label="字数" width="90" />
             <el-table-column label="来源" width="90">
               <template #default="{ row }">
@@ -53,9 +71,12 @@
               </template>
             </el-table-column>
             <el-table-column prop="createdAt" label="时间" width="190" />
-            <el-table-column label="操作" width="230" fixed="right">
+            <el-table-column label="操作" width="300" fixed="right">
               <template #default="{ row }">
                 <el-button size="small" text type="primary" @click="viewLibrary(row)">查看</el-button>
+                <el-button v-if="row.mode === 'serial'" size="small" text type="warning" :loading="continuing[row.id]" @click="continueLibrary(row)">
+                  续写下一章
+                </el-button>
                 <el-button size="small" text type="success" @click="useLibraryToAdapt(row)">生成编剧</el-button>
                 <el-popconfirm title="确定删除这篇小说？不可恢复" @confirm="removeLibrary(row)">
                   <template #reference><el-button size="small" text type="danger">删除</el-button></template>
@@ -242,10 +263,31 @@
     </el-tabs>
 
     <!-- 小说查看弹窗 -->
-    <el-dialog v-model="viewDialog" :title="viewItem.title" width="720px" top="6vh">
-      <div class="hint mb8">主旨：{{ viewItem.theme || '（无）' }} · {{ (viewItem.content || '').length }} 字 · {{ viewItem.createdAt }}</div>
-      <div class="novel-view">{{ viewItem.content }}</div>
+    <el-dialog v-model="viewDialog" :title="viewItem.title" width="800px" top="5vh">
+      <div class="hint mb8">
+        主旨：{{ viewItem.theme || '（无）' }} · {{ (viewItem.content || '').length }} 字 · {{ viewItem.createdAt }}
+        <el-tag v-if="viewItem.mode === 'serial'" size="small" type="warning" class="ml8">已写 {{ viewItem.chapterCount || 0 }} 章</el-tag>
+      </div>
+      <div v-if="viewItem.mode === 'serial' && viewItem.outline" class="mb8">
+        <el-collapse>
+          <el-collapse-item title="大纲与人设" name="outline">
+            <div class="novel-view">{{ viewItem.outline }}</div>
+          </el-collapse-item>
+        </el-collapse>
+      </div>
+      <div v-if="viewItem.chapters && viewItem.chapters.length" class="mb8">
+        <el-collapse>
+          <el-collapse-item v-for="ch in viewItem.chapters" :key="ch.chapter" :title="ch.title" :name="String(ch.chapter)">
+            <div class="hint mb4">第 {{ ch.chapter }} 章 · {{ ch.words }} 字</div>
+            <div class="novel-view">{{ ch.content }}</div>
+          </el-collapse-item>
+        </el-collapse>
+      </div>
+      <div v-if="!viewItem.chapters || !viewItem.chapters.length" class="novel-view">{{ viewItem.content }}</div>
       <template #footer>
+        <el-button v-if="viewItem.mode === 'serial'" type="primary" :loading="genChaptering" @click="continueViewed">
+          续写下一章
+        </el-button>
         <el-button type="success" @click="useViewedToAdapt">用这篇生成编剧</el-button>
       </template>
     </el-dialog>
@@ -299,21 +341,46 @@ function assetSrc(f) {
 // ── 页签一：AI 生成小说 ────────────────────────────────────
 const novelTheme = ref('')
 const novelProvider = ref('local')
+const novelMode = ref('full')
 const usingLocal = ref(true)
 const genNoveling = ref(false)
+const genChaptering = ref(false)
 const genResult = ref(null)
 
 async function onGenNovel() {
   genNoveling.value = true
   usingLocal.value = novelProvider.value === 'local'
   try {
-    const r = await novelDirectApi.generateNovel(novelTheme.value, novelProvider.value === 'cloud' ? 'Qwen/Qwen2.5-72B-Instruct' : '')
-    genResult.value = { title: r.title, novel: r.novel, provider: r.provider, libraryId: r.libraryId }
-    ElMessage.success((r.provider === 'local' ? '本地千问' : '云端') + '已生成《' + r.title + '》，已存入小说库')
+    const model = novelProvider.value === 'cloud' ? 'Qwen/Qwen2.5-72B-Instruct' : ''
+    const r = await novelDirectApi.generateNovel(novelTheme.value, model, novelMode.value)
+    genResult.value = {
+      title: r.title, novel: r.novel, provider: r.provider, libraryId: r.libraryId,
+      mode: r.mode, plannedChapters: r.plannedChapters, chapterCount: r.chapterCount || 0, chapters: []
+    }
+    ElMessage.success((r.provider === 'local' ? '本地千问' : '云端') + '已生成' + (r.mode === 'serial' ? '大纲' : '《' + r.title + '》') + '，已存入小说库')
     loadLibrary()
   } finally {
     genNoveling.value = false
   }
+}
+
+async function onContinueResult() {
+  if (!genResult.value || !genResult.value.libraryId) return
+  genChaptering.value = true
+  try {
+    const r = await doContinue(genResult.value.libraryId)
+    genResult.value.chapterCount = r.chapterCount
+    genResult.value.novel = r.content
+    ElMessage.success('已续写第 ' + r.chapter + ' 章')
+    loadLibrary()
+  } finally {
+    genChaptering.value = false
+  }
+}
+
+async function doContinue(libraryId) {
+  const model = novelProvider.value === 'cloud' ? 'Qwen/Qwen2.5-72B-Instruct' : ''
+  return await novelDirectApi.continueChapter(libraryId, model)
 }
 
 /** 生成结果 → 编剧页签（衔接）。 */
@@ -332,6 +399,7 @@ const libraryTotal = ref(0)
 const libraryPage = ref({ page: 1, size: 20 })
 const viewDialog = ref(false)
 const viewItem = ref({})
+const continuing = ref({})
 
 async function loadLibrary() {
   libraryLoading.value = true
@@ -344,10 +412,47 @@ async function loadLibrary() {
   }
 }
 
+function parseChapters(json) {
+  try {
+    return JSON.parse(json || '[]')
+  } catch { return [] }
+}
+
 async function viewLibrary(row) {
   const d = await novelDirectApi.libraryDetail(row.id)
-  viewItem.value = { ...d, theme: row.theme, createdAt: row.createdAt }
+  viewItem.value = {
+    ...d,
+    theme: row.theme,
+    createdAt: row.createdAt,
+    chapters: parseChapters(d.chaptersJson)
+  }
   viewDialog.value = true
+}
+
+async function continueLibrary(row) {
+  continuing.value[row.id] = true
+  try {
+    const r = await doContinue(row.id)
+    ElMessage.success('已续写《' + row.title + '》第 ' + r.chapter + ' 章')
+    await loadLibrary()
+    // 如果弹窗正打开，刷新详情
+    if (viewDialog.value && viewItem.value.id === row.id) await viewLibrary(row)
+  } finally {
+    continuing.value[row.id] = false
+  }
+}
+
+async function continueViewed() {
+  if (!viewItem.value.id) return
+  genChaptering.value = true
+  try {
+    const r = await doContinue(viewItem.value.id)
+    ElMessage.success('已续写第 ' + r.chapter + ' 章')
+    await viewLibrary({ id: viewItem.value.id })
+    await loadLibrary()
+  } finally {
+    genChaptering.value = false
+  }
 }
 
 async function useLibraryToAdapt(row) {
