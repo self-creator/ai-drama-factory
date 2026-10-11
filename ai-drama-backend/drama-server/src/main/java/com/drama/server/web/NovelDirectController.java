@@ -212,10 +212,16 @@ public class NovelDirectController {
             Path p = service.previewFile(path);
             byte[] body = java.nio.file.Files.readAllBytes(p);
             String ct = contentTypeFor(p.getFileName().toString());
+            // 文件名可能含中文（如「禁忌之夏_s12_00001-audio.mp4」），直接拼进 header 会
+            // 让 Tomcat 抛 IllegalArgumentException（header 仅允许 0~255 字节）。用
+            // ContentDisposition 自动走 RFC 5987（filename*=UTF-8''…），header 保持 ASCII。
+            String cd = org.springframework.http.ContentDisposition.inline()
+                    .filename(p.getFileName().toString(), java.nio.charset.StandardCharsets.UTF_8)
+                    .build()
+                    .toString();
             return org.springframework.http.ResponseEntity.ok()
                     .header("Content-Type", ct)
-                    .header("Content-Disposition", "inline; filename=\""
-                            + p.getFileName().toString().replace("\"", "_") + "\"")
+                    .header("Content-Disposition", cd)
                     .body(body);
         } catch (Exception e) {
             throw new IllegalArgumentException("读取失败：" + e.getMessage());
