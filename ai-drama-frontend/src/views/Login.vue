@@ -54,7 +54,6 @@
             <el-button type="primary" size="large" style="width: 100%" :loading="loading" @click="doRegister">
               注册并登录
             </el-button>
-            <p class="muted tip">新账号默认「内容编辑」角色，赠 100 积分用于试用</p>
           </el-form>
         </el-tab-pane>
       </el-tabs>

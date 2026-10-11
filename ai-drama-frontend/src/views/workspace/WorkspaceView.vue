@@ -90,36 +90,9 @@
       </el-table>
     </el-card>
 
-    <!-- 套餐与配额 / 最近动态：次要信息 -->
+    <!-- 最近动态：次要信息 -->
     <el-row :gutter="16" class="card-gap">
-      <el-col :span="10">
-        <el-card shadow="never" class="fill-card">
-          <template #header>
-            <div class="card-header">
-              <span>套餐与配额</span>
-              <el-link type="primary" :underline="false" @click="$router.push('/billing')">管理订阅</el-link>
-            </div>
-          </template>
-          <div class="quota-row">
-            <span class="muted">当前套餐</span>
-            <el-tag v-if="overview?.quota?.planCode" type="success">{{ overview.quota.planCode }}</el-tag>
-            <el-tag v-else type="info">无生效套餐（按积分逐阶段计费）</el-tag>
-          </div>
-          <div class="quota-row">
-            <span class="muted">积分余额</span>
-            <span class="big-credit">{{ userStore.credits }}</span>
-          </div>
-          <div v-if="overview?.quota?.expiresAt" class="quota-row">
-            <span class="muted">到期时间</span>
-            <span>{{ formatTime(overview.quota.expiresAt) }}</span>
-          </div>
-          <el-alert v-if="overview?.quota?.note" type="info" :closable="false" style="margin-top: 12px">
-            {{ overview.quota.note }}
-          </el-alert>
-        </el-card>
-      </el-col>
-
-      <el-col :span="14">
+      <el-col :span="24">
         <el-card shadow="never" class="fill-card">
           <template #header>
             <div class="card-header">
@@ -157,12 +130,11 @@ import { novelDirectApi } from '@/api/novelDirect'
 import { useUserStore } from '@/stores/user'
 import PageHeader from '@/components/PageHeader.vue'
 import { ROLES } from '@/utils/constants'
-import { formatTime, relativeTime } from '@/utils/format'
+import { relativeTime } from '@/utils/format'
 import { isRunning, statusTextOf, statusType, fmtTime } from '@/utils/novelDirectStatus'
 
 const userStore = useUserStore()
 const loading = ref(false)
-const overview = ref(null)   // 只取 quota（套餐配额）
 const activity = ref([])
 /** 小说直通任务（一次性拉前 100 条，前端聚合统计 + 取最近几条）。 */
 const tasks = ref([])
@@ -273,12 +245,10 @@ const chainAdvice = computed(() => {
 async function load() {
   loading.value = true
   try {
-    const [ov, ac, nd] = await Promise.all([
-      workspaceApi.overview().catch(() => null),
+    const [ac, nd] = await Promise.all([
       workspaceApi.activity().catch(() => []),
       novelDirectApi.list(1, 100).catch(() => ({ items: [], total: 0 })),
     ])
-    overview.value = ov
     activity.value = Array.isArray(ac) ? ac : ac?.items || []
     tasks.value = nd.items || []
   } finally {
@@ -329,17 +299,6 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-}
-.quota-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 8px 0;
-}
-.big-credit {
-  font-size: 22px;
-  font-weight: 700;
-  color: #e6a23c;
 }
 .activity-title {
   font-weight: 500;

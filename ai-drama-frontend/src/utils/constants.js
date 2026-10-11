@@ -145,14 +145,6 @@ export const ROLES = {
   REVIEWER: '内容审核',
 }
 
-/** 模型选型策略。 */
-export const STRATEGY_LABELS = {
-  COST_FIRST: '成本优先',
-  TIME_FIRST: '时间优先',
-  QUALITY_FIRST: '质量优先',
-  BALANCED: '均衡',
-}
-
 /** 通知级别。 */
 export const NOTICE_LEVEL_TAG = {
   INFO: 'info',

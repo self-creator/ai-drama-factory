@@ -78,18 +78,6 @@ const routes = [
 
       // ---------------- 配置与管理：不占链路，属于底座 ----------------
       {
-        path: 'models',
-        name: 'models',
-        component: () => import('@/views/model/ModelCenter.vue'),
-        meta: { title: '模型选型', icon: 'Cpu', group: '配置与管理' },
-      },
-      {
-        path: 'billing',
-        name: 'billing',
-        component: () => import('@/views/billing/BillingView.vue'),
-        meta: { title: '订阅与计费', icon: 'Wallet', group: '配置与管理' },
-      },
-      {
         path: 'admin',
         name: 'admin',
         component: () => import('@/views/admin/AdminView.vue'),

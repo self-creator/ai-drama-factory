@@ -38,12 +38,6 @@
         </div>
 
         <div class="topbar-right">
-          <!-- 余额 -->
-          <el-tag type="warning" effect="plain" class="credit-tag" @click="$router.push('/billing')">
-            <el-icon><Coin /></el-icon>
-            <span>{{ userStore.credits }} 积分</span>
-          </el-tag>
-
           <!-- 通知铃铛 -->
           <el-badge :value="noticeStore.unread" :hidden="noticeStore.unread === 0" :max="99">
             <el-icon class="bell" @click="$router.push('/notifications')"><Bell /></el-icon>
@@ -207,12 +201,6 @@ onBeforeUnmount(() => noticeStore.stopPolling())
   display: flex;
   align-items: center;
   gap: 18px;
-}
-.credit-tag {
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
 }
 .bell {
   font-size: 20px;
