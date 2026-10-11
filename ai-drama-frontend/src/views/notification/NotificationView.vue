@@ -49,7 +49,6 @@
       </div>
       <template #footer>
         <el-button @click="detailDialog = false">关闭</el-button>
-        <el-button v-if="current && !current.read" type="primary" @click="markOne(current)">标记已读</el-button>
       </template>
     </el-dialog>
   </div>
@@ -97,14 +96,19 @@ async function load() {
 function openDetail(n) {
   current.value = n
   detailDialog.value = true
+  // 点开详情即视为已读，静默标记，无需再点「标记已读」
+  if (!n.read) markRead(n)
 }
 
-async function markOne(n) {
-  await notificationApi.markRead(n.id)
-  n.read = true
-  unread.value = Math.max(0, unread.value - 1)
-  noticeStore.unread = unread.value
-  ElMessage.success('已标记已读')
+async function markRead(n) {
+  try {
+    await notificationApi.markRead(n.id)
+    n.read = true
+    unread.value = Math.max(0, unread.value - 1)
+    noticeStore.unread = unread.value
+  } catch {
+    // 自动已读静默失败，不打扰
+  }
 }
 
 async function markAll() {
