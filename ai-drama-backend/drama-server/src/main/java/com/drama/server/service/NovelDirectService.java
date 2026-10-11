@@ -1467,11 +1467,36 @@ public class NovelDirectService {
                 }
             }
 
+            // ── ⑤b 角色卡全量 + 场景图拷进 refDir（供引擎多参考图 charRefMap/sceneRefMap）──
+            //   2026-10-11 补：此前 refMap 只逐镜拷第一角色卡、场景图从不拷 ⇒ 场景/第二角色无参考图可挂。
+            Map<String, String> charRefMap = new LinkedHashMap<>();
+            for (Map.Entry<String, Object> e : chars.entrySet()) {
+                String name = e.getKey();
+                Path card = cards.resolve(name + ".png");
+                if (Files.isRegularFile(card)) {
+                    Files.copy(card, refDir.resolve(name + ".png"),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    charRefMap.put(name, refDirName + "/" + name + ".png");
+                }
+            }
+            Map<String, String> sceneRefMap = new LinkedHashMap<>();
+            for (Object s : scenes) {
+                String scene = String.valueOf(s);
+                Path sp = sceneLib.resolve("场景_" + sanitize(scene) + ".png");
+                if (Files.isRegularFile(sp)) {
+                    Files.copy(sp, refDir.resolve("scene_" + sanitize(scene) + ".png"),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    sceneRefMap.put(scene, refDirName + "/scene_" + sanitize(scene) + ".png");
+                }
+            }
+
             // ── ⑥ 验收清单落库 ────────────────────────────────────────
             Map<String, Object> asset = new LinkedHashMap<>();
             asset.put("cards", cardRows);
             asset.put("scenes", sceneRows);
             asset.put("refMap", refMap);
+            asset.put("charRefMap", charRefMap);
+            asset.put("sceneRefMap", sceneRefMap);
             asset.put("overall", cardRows.stream().allMatch(r -> Boolean.TRUE.equals(r.get("ok")))
                     && sceneRows.stream().allMatch(r -> Boolean.TRUE.equals(r.get("ok"))) ? "PASS" : "FAIL");
             p.setAssetJson(Json.write(asset));
@@ -1626,6 +1651,15 @@ public class NovelDirectService {
             genArgs.put("seedBase", String.valueOf(System.currentTimeMillis() % 100000000L));
             genArgs.put("refMap", ((Map<String, Object>) asset.get("refMap")));
             genArgs.put("injectLines", true);
+            // ★ 多参考图（2026-10-11 补）：场景图锁场景 + 第二角色卡锁多角色同框。
+            //   此前只传 refMap（第一角色卡）⇒ 场景/第二角色全靠文字、会飘。
+            //   引擎按本轮实际挂几张自动选 1/2/3 参考模板（fail-closed：缺模板即 FAIL）。
+            if (asset.get("charRefMap") instanceof Map<?, ?> cm) genArgs.put("charRefMap", cm);
+            if (asset.get("sceneRefMap") instanceof Map<?, ?> sm) genArgs.put("sceneRefMap", sm);
+            genArgs.put("propTemplatePath", copyTemplate(pd, "h3native_template_2ref.json")
+                    .toString().replace('\\', '/'));
+            genArgs.put("propTemplatePath3", copyTemplate(pd, "h3native_template_3ref.json")
+                    .toString().replace('\\', '/'));
             gen.put("gen", genArgs);
             paths.put("qcJson", delivery.resolve("qc.json").toString().replace('\\', '/'));
             paths.put("mixedAudio", delivery.resolve(slug + "_mixed.m4a").toString().replace('\\', '/'));

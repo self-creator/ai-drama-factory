@@ -181,28 +181,31 @@ public final class H3NativePlugin implements Capability {
         //   起因（用户 2026-10-04）：「剑不是定稿了吗，出图的时候附上现在的剑」
         //   —— 角色卡里那把剑是错的（西式/日式带装饰护手），单靠提示词与 NEG 改不过来（实测两次）。
         //   而 MiniMaxH3ReferenceToVideo 的 ref_images 是 COMFY_AUTOGROW_V3，能挂多张。
+        // ★ 加载条件只认模板路径（2026-10-11 改）：此前要求 propRefMap 非空才加载，导致
+        //   novel-direct 这类「场景图走 sceneRefMap / 第二角色走 charRefMap、而非 propRefMap」的
+        //   项目即使传了 propTemplatePath，模板也不加载 ⇒ 场景/第二角色参考图挂不上、退回单参考。
         String propTplText = null;
-        if (!propTplPath.isEmpty() && !propRefMap.isEmpty()) {
+        if (!propTplPath.isEmpty()) {
             Path pt = Path.of(propTplPath);
             if (!Files.isRegularFile(pt)) {
-                return Capability.ActionResult.fail(Map.of("why", "道具参考模板不存在: " + propTplPath));
+                return Capability.ActionResult.fail(Map.of("why", "双参考模板不存在: " + propTplPath));
             }
             try {
                 propTplText = Files.readString(pt, StandardCharsets.UTF_8);
             } catch (Exception e) {
-                return Capability.ActionResult.fail(Map.of("why", "道具参考模板读取失败: " + e));
+                return Capability.ActionResult.fail(Map.of("why", "双参考模板读取失败: " + e));
             }
         }
         String propTplText3 = null;
-        if (!propTplPath3.isEmpty() && !propRefMap2.isEmpty()) {
+        if (!propTplPath3.isEmpty()) {
             Path pt = Path.of(propTplPath3);
             if (!Files.isRegularFile(pt)) {
-                return Capability.ActionResult.fail(Map.of("why", "第三参考模板不存在: " + propTplPath3));
+                return Capability.ActionResult.fail(Map.of("why", "三参考模板不存在: " + propTplPath3));
             }
             try {
                 propTplText3 = Files.readString(pt, StandardCharsets.UTF_8);
             } catch (Exception e) {
-                return Capability.ActionResult.fail(Map.of("why", "第三参考模板读取失败: " + e));
+                return Capability.ActionResult.fail(Map.of("why", "三参考模板读取失败: " + e));
             }
         }
 
@@ -317,6 +320,19 @@ public final class H3NativePlugin implements Capability {
             }
             if (ref.isEmpty()) ref = defaultRef;
 
+            // ②b 场景参考图（第二参考 REF_IMAGE2）+ 第二角色（第三参考 REF_IMAGE3）
+            //   2026-10-11 补：此前场景图只在 ref 为空时当兜底，被 refMap 逐镜硬指定短路，
+            //   场景图从不进视频 ⇒ 场景全靠文字、必飘。现升级为与角色卡同时挂的第二参考图。
+            //   匹配走结构化字段（shot.scene/sceneId、shot.characters），不用关键词（场景名
+            //   如 s01 不在 visual 里，角色是占位符 {名} 还是全名直写都稳）。
+            String sceneRef = str(sceneRefMap.get(Json.strOr(shot, "sceneId", "")));
+            if (sceneRef.isEmpty()) sceneRef = str(sceneRefMap.get(Json.strOr(shot, "scene", "")));
+            String char2Ref = "";
+            List<Object> shotChars = Json.arrOr(shot, "characters");
+            if (shotChars.size() >= 2) {
+                char2Ref = str(charRefMap.get(String.valueOf(shotChars.get(1))));
+            }
+
             // ③ 道具参考图：画面里出现该道具才挂第二张
             //    匹配面 = 原始 visual（替换前）+ 保护区文字 + 生成备注，避免只靠替换后的文本误判
             String propRef = "";
@@ -352,8 +368,18 @@ public final class H3NativePlugin implements Capability {
             //   起因 2026-10-04 事故 —— propRef="我打算挂第二张"（varsApplied 少一项）
             //   与"模板里压根没有 $REF_IMAGE2 这个槽位"是两件事，台账里长得几乎一样。
             List<String> need = new ArrayList<>(List.of("PROMPT", "SEED", "REF_IMAGE", "PREFIX"));
-            if (!propRef.isEmpty()) { vars.put("REF_IMAGE2", propRef); need.add("REF_IMAGE2"); }
-            if (!propRef2.isEmpty()) { vars.put("REF_IMAGE3", propRef2); need.add("REF_IMAGE3"); }
+            // 场景图 → REF_IMAGE2（无道具时）；道具图优先（drama 用道具，novel-direct 用场景）
+            if (!sceneRef.isEmpty() && !sceneRef.equals(ref)) {
+                vars.put("REF_IMAGE2", sceneRef); need.add("REF_IMAGE2");
+            } else if (!propRef.isEmpty()) {
+                vars.put("REF_IMAGE2", propRef); need.add("REF_IMAGE2");
+            }
+            // 第二角色 → REF_IMAGE3（无道具2时）
+            if (!char2Ref.isEmpty() && !char2Ref.equals(ref)) {
+                vars.put("REF_IMAGE3", char2Ref); need.add("REF_IMAGE3");
+            } else if (!propRef2.isEmpty()) {
+                vars.put("REF_IMAGE3", propRef2); need.add("REF_IMAGE3");
+            }
             if (!audioRef.isEmpty()) { vars.put("REF_AUDIO", audioRef); need.add("REF_AUDIO"); }
             vars.put("WIDTH", W);
             vars.put("HEIGHT", H);
@@ -368,9 +394,22 @@ public final class H3NativePlugin implements Capability {
             if (!propRef.isEmpty()) one.put("propRef", propRef);
             if (!propRef2.isEmpty()) one.put("propRef2", propRef2);
             if (!audioRef.isEmpty()) one.put("audioRef", audioRef);
-            // 模板按本轮实际挂几张选：3 张 → 三参考模板；2 张 → 双参考；1 张 → 单参考
-            String useText = !propRef2.isEmpty() ? propTplText3
-                    : (!propRef.isEmpty() ? propTplText : tplText);
+            // 模板按本轮实际挂几张选：3 张 → 三参考；2 张 → 双参考；1 张 → 单参考
+            // fail-closed：要挂多参考却缺模板路径 ⇒ 显式 FAIL，不静默退回单参考（否则第二/三参考图白挂）
+            boolean has2 = vars.containsKey("REF_IMAGE2");
+            boolean has3 = vars.containsKey("REF_IMAGE3");
+            String useText;
+            if (has3) {
+                if (propTplText3 == null) return Capability.ActionResult.fail(Map.of("why",
+                        "镜 " + id + " 需挂三参考图（REF_IMAGE3）但未提供 propTemplatePath3"));
+                useText = propTplText3;
+            } else if (has2) {
+                if (propTplText == null) return Capability.ActionResult.fail(Map.of("why",
+                        "镜 " + id + " 需挂双参考图（REF_IMAGE2）但未提供 propTemplatePath"));
+                useText = propTplText;
+            } else {
+                useText = tplText;
+            }
             RunOpts opts = new RunOpts(timeout, poll, outputDir, need, mainProduct,
                     Json.longOr(args, "zombieSec", 0));
             String err = runOne(url, useText, t, vars, opts, one);
