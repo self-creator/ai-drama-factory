@@ -803,6 +803,7 @@ public class NovelDirectService {
         view.put("errorMsg", p.getErrorMsg());
         view.put("projectDir", p.getProjectDir());
         view.put("createdAt", String.valueOf(p.getCreatedAt()));
+        view.put("updatedAt", String.valueOf(p.getUpdatedAt()));
         // 确认清单：分镜/事件本体 + 自校验报告（前端渲染成清单）
         if (p.getEventsJson() != null) view.put("events", Json.readObject(p.getEventsJson()));
         if (p.getStoryboardJson() != null) view.put("storyboard", Json.readObject(p.getStoryboardJson()));
@@ -813,7 +814,7 @@ public class NovelDirectService {
         return view;
     }
 
-    /** 任务列表：按创建时间倒序，支持分页（page/size）。非 ADMIN 只看自己的任务。 */
+    /** 任务列表：按最后更新时间倒序，支持分页（page/size）。非 ADMIN 只看自己的任务。 */
     public Map<String, Object> list(int page, int size) {
         if (page < 1) page = 1;
         if (size < 1) size = 20;
@@ -822,8 +823,10 @@ public class NovelDirectService {
         //   ① 数据量一大就整表进内存；② 页码越界时 subList(from,to) 抛异常
         //      （total=0 而 page=2 ⇒ from=20 > to=0 ⇒ IllegalArgumentException）。
         //   改成 SQL 层真分页（与 NovelLibraryController 同款），越界自然返回空页。
+        // 历史任务按「最后更新时间」倒序：最近有动作（重跑/出素材/出片）的排最前，
+        // 而不是永远按创建先后固定排序。
         PageRequest pageable = PageRequest.of(page - 1, size,
-                Sort.by(Sort.Direction.DESC, "createdAt"));
+                Sort.by(Sort.Direction.DESC, "updatedAt"));
         // ★ 2026-10-11 越权修复：非 ADMIN 只列自己的任务（与 DramaService.list 的 owner 过滤同口径）。
         AppUser u = CurrentUser.require();
         var pg = u.getRole() == AppUser.Role.ADMIN
@@ -839,6 +842,7 @@ public class NovelDirectService {
             m.put("checkOverall", p.getCheckOverall());
             m.put("summary", p.getSummary());
             m.put("createdAt", String.valueOf(p.getCreatedAt()));
+            m.put("updatedAt", String.valueOf(p.getUpdatedAt()));
             items.add(m);
         }
         Map<String, Object> out = new LinkedHashMap<>();
@@ -850,15 +854,8 @@ public class NovelDirectService {
         return out;
     }
 
-    /** 视为「进行中」的状态：删除会打断后台线程，默认需 force 才允许。 */
-    private static final java.util.Set<NovelDirectProject.Status> RUNNING_STATUS =
-            java.util.EnumSet.of(NovelDirectProject.Status.PENDING,
-                    NovelDirectProject.Status.SCREENPLAY_RUNNING,
-                    NovelDirectProject.Status.STORYBOARD_RUNNING,
-                    NovelDirectProject.Status.CHECKING,
-                    NovelDirectProject.Status.ASSETS_RUNNING,
-                    NovelDirectProject.Status.COMFY_BOOTING,
-                    NovelDirectProject.Status.PRODUCTION_RUNNING);
+    /** 视为「进行中」的状态：删除会打断后台线程，默认需 force 才允许。单一来源见 NovelDirectProject.RUNNING。 */
+    private static final Set<NovelDirectProject.Status> RUNNING_STATUS = NovelDirectProject.RUNNING;
 
     /**
      * 删除一条历史任务（2026-10-11 新增）。

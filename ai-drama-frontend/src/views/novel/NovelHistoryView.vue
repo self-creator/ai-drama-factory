@@ -15,6 +15,9 @@
         </el-table-column>
         <el-table-column prop="checkOverall" label="自校验" width="90" />
         <el-table-column prop="summary" label="摘要" min-width="200" show-overflow-tooltip />
+        <el-table-column prop="updatedAt" label="最后更新" width="170">
+          <template #default="{ row }">{{ fmtTime(row.updatedAt) }}</template>
+        </el-table-column>
         <el-table-column prop="createdAt" label="创建时间" width="170">
           <template #default="{ row }">{{ fmtTime(row.createdAt) }}</template>
         </el-table-column>

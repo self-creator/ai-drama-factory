@@ -14,6 +14,7 @@ import lombok.Getter;
 import lombok.Setter;
 
 import java.time.Instant;
+import java.util.Set;
 
 /**
  * 小说直通项目（2026-10-09）：用户粘贴小说章节 → LLM 编剧/分镜 → prodline 自校验 →
@@ -50,6 +51,16 @@ public class NovelDirectProject {
         /** 成片生产失败 */
         PRODUCTION_FAILED
     }
+
+    /**
+     * 视为「进行中」的状态：后台线程还在跑，进程被强杀时会卡死在这些状态。
+     * 启动自愈（{@code NovelDirectRecovery}）据此收敛为 FAILED；删除保护也复用同一集合。
+     * 与 {@link com.drama.server.service.NovelDirectService} 里对运行中任务的处理口径一致。
+     */
+    public static final Set<Status> RUNNING = Set.of(
+            Status.PENDING, Status.SCREENPLAY_RUNNING, Status.STORYBOARD_RUNNING,
+            Status.CHECKING, Status.ASSETS_RUNNING, Status.COMFY_BOOTING,
+            Status.PRODUCTION_RUNNING);
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
