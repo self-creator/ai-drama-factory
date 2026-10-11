@@ -880,10 +880,12 @@ const currentStep = computed(() => {
 const stepOpen = ref([])
 watch(currentStep, (v) => { stepOpen.value = [v + 1] }, { immediate: true })
 
-/** 从「历史任务·查看流程」跳进来时，按 URL ?id= 载入指定任务（否则空白新建）。 */
+/** 从「历史任务·查看流程」/站内通知跳进来时，按 URL ?id= 载入指定任务（否则空白新建）。 */
 function initFromRoute() {
   const qid = route.query.id ? Number(route.query.id) : null
   if (!qid) return
+  // 带 id 跳入 = 查看某个任务的流程，直接落到「生成编剧」页签，别再停在「AI 生成小说」
+  activeTab.value = 'adapt'
   novelDirectApi.detail(qid).then((d) => {
     detail.value = d
     task.value = d
