@@ -315,13 +315,25 @@ public class NovelDirectService {
         // 后台单镜重出：--fromStage gen 跳过已 PASS 的前置门禁，从 gen 起重跑下游验收链
         String pf = profilePath;
         prodlineWorkers.submit(() -> {
-            int code;
+            if (cancelRequested.remove(id)) return;   // 排队期间被取消（cancel 已回退状态）
+            int code = -1;
+            Process proc = null;
             try {
-                code = runCmd(0, "run", "--profile", pf, "--fromStage", "gen");
+                proc = startRunProcess("run", "--profile", pf, "--fromStage", "gen");
+                runningProcs.put(id, proc);
+                if (cancelRequested.remove(id)) {      // 启动瞬间被取消 → 杀掉刚起的进程
+                    killTree(proc);
+                    runningProcs.remove(id);
+                    return;
+                }
+                code = proc.waitFor();
             } catch (Exception e) {
                 log.error("[novel-direct] 单镜重出 run 异常 id={}", id, e);
                 code = -1;
+            } finally {
+                if (proc != null) runningProcs.remove(id);
             }
+            if (cancelRequested.remove(id)) return;    // 运行中被取消（kill 已发生，cancel 已回退状态）
             NovelDirectProject q = repo.findById(id).orElse(null);
             if (q != null) {
                 q.setStatus(code == 0 ? NovelDirectProject.Status.PRODUCTION_DONE
@@ -338,6 +350,36 @@ public class NovelDirectService {
         r.put("status", "PRODUCTION_RUNNING");
         r.put("regenShots", shots);
         return r;
+    }
+
+    /**
+     * 取消出片（2026-10-11）：标记取消 + kill 当前 run 进程树 + 回退到素材已确认。
+     *
+     * <p>三种落点都覆盖：
+     * <ul>
+     *   <li>排队中（还没轮到跑）→ 标记，执行体开头发现后直接跳过；</li>
+     *   <li>冷启动中（COMFY_BOOTING 的 ensureComfy 循环）→ 标记，ensureComfy 后不再继续；</li>
+     *   <li>生产中（run 已在跑）→ kill 进程树，run 的 waitFor 返回后识别取消、不回写失败态。</li>
+     * </ul>
+     * 回退到 {@code ASSETS_DONE}（素材已确认），用户可重新点出片。
+     */
+    public Map<String, Object> cancelProduction(Long id) {
+        NovelDirectProject p = requireOwned(id);
+        NovelDirectProject.Status st = p.getStatus();
+        if (st != NovelDirectProject.Status.PRODUCTION_RUNNING
+                && st != NovelDirectProject.Status.COMFY_BOOTING) {
+            throw new IllegalStateException("当前状态（" + st + "）不可取消，仅「成片启动中/生产中」可取消");
+        }
+        cancelRequested.add(id);
+        Process proc = runningProcs.get(id);
+        if (proc != null) killTree(proc);
+        // 立即回退：用户马上看到「已取消，可重新出片」，不等 run 任务体（它可能还排在队列后面）
+        p.setStatus(NovelDirectProject.Status.ASSETS_DONE);
+        p.setErrorMsg("已取消出片（可重新出片）");
+        p.setRunId(null);
+        repo.save(p);
+        log.info("[novel-direct] 取消出片 id={} 原状态={}", id, st);
+        return Map.of("id", id, "cancelled", true, "status", "ASSETS_DONE");
     }
 
     /** 豁免留痕：调 accept_loop waive 追加 _flips.jsonl（喂门槛校准）。 */
@@ -1462,11 +1504,14 @@ public class NovelDirectService {
             p.setStatus(NovelDirectProject.Status.COMFY_BOOTING);
             repo.save(p);
             prodlineWorkers.submit(() -> {
+                if (cancelRequested.remove(id)) return;   // 排队期间被取消（cancel 已回退状态）
                 try {
                     ensureComfy();
+                    if (cancelRequested.remove(id)) return;   // 冷启动期间被取消 → 不再继续出片
                     doProduce(id);
                 } catch (Exception e) {
                     log.error("[novel-direct] 出片启动失败 id={}", id, e);
+                    if (cancelRequested.remove(id)) return;   // 取消触发的异常，不回写
                     NovelDirectProject q = repo.findById(id).orElse(null);
                     if (q != null) {
                         q.setStatus(NovelDirectProject.Status.ASSETS_DONE);
@@ -1608,18 +1653,35 @@ public class NovelDirectService {
                 throw new IllegalStateException("prodline doctor 未过（exit=" + doctor + "），请看服务端日志/验收清单");
             }
 
+            // doctor 期间用户点了取消 → 不启动 run、不覆盖状态（cancel 已回退 ASSETS_DONE）
+            if (cancelRequested.remove(id)) {
+                return Map.of("id", id, "status", "CANCELLED");
+            }
+
             // ── run 后台启动（分钟~小时级，前端轮询台账）──────────────
             String runTag = "nd-" + id;
             // ★ run 退出码必须接住回写状态：此前 PRODUCTION_DONE/PRODUCTION_FAILED 从未被赋值，
             //   出片永远停在 PRODUCTION_RUNNING，前端看不到"成片完成/失败"，也就没法从出片节点重出。
             prodlineWorkers.submit(() -> {
-                int code;
+                if (cancelRequested.remove(id)) return;   // 排队期间被取消（cancel 已回退状态）
+                int code = -1;
+                Process proc = null;
                 try {
-                    code = runCmd(0, "run", "--profile", profilePath.toString());
+                    proc = startRunProcess("run", "--profile", profilePath.toString());
+                    runningProcs.put(id, proc);
+                    if (cancelRequested.remove(id)) {      // 启动瞬间被取消 → 杀掉刚起的进程
+                        killTree(proc);
+                        runningProcs.remove(id);
+                        return;
+                    }
+                    code = proc.waitFor();
                 } catch (Exception e) {
                     log.error("[novel-direct] 出片 run 异常 id={}", id, e);
                     code = -1;
+                } finally {
+                    if (proc != null) runningProcs.remove(id);
                 }
+                if (cancelRequested.remove(id)) return;    // 运行中被取消（kill 已发生，cancel 已回退状态）
                 NovelDirectProject q = repo.findById(id).orElse(null);
                 if (q != null) {
                     q.setStatus(code == 0
@@ -1768,6 +1830,11 @@ public class NovelDirectService {
 
     /** 同步跑 prodline CLI（doctor 用）；cmd 已含子命令与参数。 */
     private int runCmd(int modeUnused, String... args) throws Exception {
+        return startRunProcess(args).waitFor();
+    }
+
+    /** 启动 prodline run 子进程并返回句柄（不 waitFor），供取消时 kill 整棵树。 */
+    private Process startRunProcess(String... args) throws Exception {
         List<String> cmd = new ArrayList<>(List.of("java", "-Dfile.encoding=UTF-8",
                 "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8",
                 "-cp", prodlineHome + "/target/prodline-engine-1.0.0.jar",
@@ -1777,7 +1844,26 @@ public class NovelDirectService {
         Path log = Files.createTempFile("novel-direct-prodline", ".log");
         pb.redirectOutput(log.toFile());
         pb.redirectErrorStream(true);
-        return pb.start().waitFor();
+        return pb.start();
+    }
+
+    /** 杀掉出片子进程整棵树（taskkill /T /F，兜底 ProcessHandle）。不动 ComfyUI/千问等服务进程（独立于 run 树）。 */
+    private void killTree(Process proc) {
+        if (proc == null || !proc.isAlive()) return;
+        long pid = proc.pid();
+        try {
+            Process k = new ProcessBuilder("taskkill", "/F", "/T", "/PID", String.valueOf(pid))
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectErrorStream(true)
+                    .start();
+            k.waitFor(5, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (Exception e) {
+            log.warn("[novel-direct] taskkill 失败，回退 ProcessHandle 杀进程树 pid={}", pid, e);
+        }
+        if (proc.isAlive()) {
+            proc.descendants().forEach(java.lang.ProcessHandle::destroyForcibly);
+            proc.destroyForcibly();
+        }
     }
 
     /** 调 Python 脚本（stdout/stderr 合并重定向到临时文件，防无人读管道卡死），返回退出码。 */
@@ -2325,4 +2411,10 @@ public class NovelDirectService {
         t.setDaemon(true);
         return t;
     });
+
+    /** 正在跑的出片子进程（projectId → Process），供取消时 kill 整棵树。 */
+    private final java.util.concurrent.ConcurrentHashMap<Long, Process> runningProcs = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** 已请求取消的 projectId：排队中的任务执行前跳过、运行中的任务 kill 后回退。 */
+    private final java.util.Set<Long> cancelRequested = java.util.concurrent.ConcurrentHashMap.newKeySet();
 }

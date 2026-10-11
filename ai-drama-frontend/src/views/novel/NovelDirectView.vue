@@ -303,6 +303,10 @@
             title="成片模块（ComfyUI）冷启动中：约 1~3 分钟，就绪后自动继续出片（请勿重复点击）" />
           <el-alert v-if="detail.status === 'PRODUCTION_RUNNING'" type="success" :closable="false"
             :title="'分镜成片生产中：profile 已代填 ' + (detail.profilePath || '') + '，台账见 ' + runWatch" class="mb8" />
+          <div v-if="['COMFY_BOOTING', 'PRODUCTION_RUNNING'].includes(detail.status)" class="actions mb8">
+            <el-button type="danger" plain :loading="canceling" @click="onCancelProduction">取消出片</el-button>
+            <span class="hint">中止当前出片并回退到素材已确认；若有多部排队，取消的这部会被跳过</span>
+          </div>
           <el-alert v-if="detail.status === 'PRODUCTION_DONE'" type="success" :closable="false"
             title="成片已完成！可在「资产明细」页查看全部产出（单镜视频/成片/验收单）" class="mb8" />
           <el-alert v-if="detail.status === 'PRODUCTION_FAILED' && detail.errorMsg" type="error" :closable="false" :title="detail.errorMsg" class="mb8" />
@@ -643,6 +647,7 @@ async function onConfirm() {
 
 const asseting = ref(false)
 const producing = ref(false)
+const canceling = ref(false)
 const refreshing = ref(false)
 /** 当前正在重跑的节点（screenplay/storyboard/assets/produce），给对应按钮加 loading。 */
 const rerunning = ref('')
@@ -705,6 +710,30 @@ async function onProduce() {
     if (d.status === 'COMFY_BOOTING') poll(task.value.id)
   } finally {
     producing.value = false
+  }
+}
+
+async function onCancelProduction() {
+  const id = task.value?.id || detail.value?.id
+  if (!id) return
+  try {
+    await ElMessageBox.confirm(
+      '确定取消出片？会中止当前 run 进程并回退到「素材已确认」，之后可重新出片（已生成的单镜视频不删除）。',
+      '取消出片', { type: 'warning', confirmButtonText: '取消出片', cancelButtonText: '再想想', confirmButtonClass: 'el-button--danger' },
+    )
+  } catch {
+    return // 用户取消
+  }
+  canceling.value = true
+  try {
+    await novelDirectApi.cancelProduction(id)
+    ElMessage.success('已取消出片，回退到素材已确认')
+    const d = await novelDirectApi.detail(id)
+    detail.value = d; task.value = d
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.message || e.message || '取消出片失败')
+  } finally {
+    canceling.value = false
   }
 }
 

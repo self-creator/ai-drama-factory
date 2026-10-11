@@ -23,6 +23,8 @@ export const novelDirectApi = {
   selfLearning: () => http.get('/novel-direct/self-learning'),
   generateAssets: (id) => http.post(`/novel-direct/${id}/generate-assets`),
   produce: (id) => http.post(`/novel-direct/${id}/produce`),
+  /** 取消出片：kill 当前 run 进程树，回退到素材已确认。 */
+  cancelProduction: (id) => http.post(`/novel-direct/${id}/cancel-production`),
   upload: (id, target, file) => {
     const fd = new FormData()
     fd.append('file', file)

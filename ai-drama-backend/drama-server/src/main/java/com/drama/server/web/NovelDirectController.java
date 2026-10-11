@@ -162,6 +162,13 @@ public class NovelDirectController {
         return service.produce(id);
     }
 
+    /** 取消出片：kill 当前 run 进程树，回退到素材已确认（可重新出片）。 */
+    @PostMapping("/{id}/cancel-production")
+    public Map<String, Object> cancelProduction(@PathVariable Long id) {
+        CurrentUser.require();
+        return service.cancelProduction(id);
+    }
+
     /** 二道门：素材不满意可直接上传替换（target=验收清单里的 file 路径）。 */
     @PostMapping(value = "/{id}/upload", consumes = "multipart/form-data")
     public Map<String, Object> upload(@PathVariable Long id,
