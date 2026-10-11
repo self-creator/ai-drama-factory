@@ -59,6 +59,7 @@ public final class EventGraph {
             return Capability.ActionResult.fail(Map.of("why", "事件图谱为空（events 缺失或 0 条）——模块一必须先产出章节事件，模块二才有上下文可调"));
         }
         Set<String> ids = new HashSet<>();
+        Set<String> eventsWithLines = new HashSet<>();   // lines 非空的事件（仅统计观测，不作为硬门禁）
         for (int i = 0; i < events.size(); i++) {
             Object o = events.get(i);
             if (!(o instanceof Map<?, ?>)) {
@@ -86,6 +87,9 @@ public final class EventGraph {
                     }
                 }
             }
+            if (ev.get("lines") instanceof List<?> ls && !ls.isEmpty()) {
+                eventsWithLines.add(idStr);
+            }
         }
         out.put("events", ids.size());
         if (doc.get("novel") != null) out.put("novel", String.valueOf(doc.get("novel")));
@@ -93,6 +97,7 @@ public final class EventGraph {
         // ② 分镜溯源：每镜必须声明 events，且引用必须落在图谱内
         String sbArg = Json.strOr(args, "storyboard", null);
         Set<String> referenced = new HashSet<>();
+        Set<String> linesCoveredEvents = new HashSet<>();   // 被台词镜（lines 非空）引用的有效事件
         if (sbArg != null && !sbArg.isBlank()) {
             Path sb = Path.of(sbArg);
             if (!Files.exists(sb)) {
@@ -135,12 +140,23 @@ public final class EventGraph {
                             edge.put("to", hit);
                             relations.add(edge);
                         }
+                        // 台词覆盖：本镜有台词时，它引用的有效事件都算"被台词覆盖"
+                        if (shot.get("lines") instanceof List<?> ln && !ln.isEmpty()) {
+                            linesCoveredEvents.addAll(hit);
+                        }
                     }
                 }
             }
             Set<String> uncovered = new HashSet<>(ids);
             uncovered.removeAll(referenced);
             out.put("uncovered", uncovered);
+            // 台词覆盖（仅观测，不硬卡）：有对白的事件有多少落到了台词镜。台词镜本身是否合理
+            //（static 锁机位 / 短镜）由分镜层的合理性判据把关，不按「必须覆盖全部对白事件」判废。
+            Set<String> missingLines = new HashSet<>(eventsWithLines);
+            missingLines.removeAll(linesCoveredEvents);
+            out.put("eventsWithLines", eventsWithLines.size());
+            out.put("linesCoveredEvents", linesCoveredEvents.size());
+            out.put("missingLinesEvents", missingLines);
         }
 
         // ③ 分集地图：每个事件要么分给某集、要么显式 drop，不许悬空

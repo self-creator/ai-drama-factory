@@ -67,12 +67,15 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
         String evSystem = """
                 你是短剧改编编剧。请严格按 JSON 输出，不要任何解释：
                 {"novel":"书名","events":[
-                  {"id":"ev01","chapter":1,"title":"事件短标题","summary":"谁在何处做了什么、导致什么（50字内）","chars":["在场角色名"]}]}
+                  {"id":"ev01","chapter":1,"title":"事件短标题","summary":"谁在何处做了什么、导致什么（50字内）","chars":["在场角色名"],"lines":["该事件的关键对白，逐字照原文，格式「角色名:台词」；该事件无对白则空数组"]}]}
                 要求：
                 1. id 从 ev01 起连续编号；chapter 填该事件对应的章节序号（正整数）。
                 2. 事件只保留有戏剧价值的节点（冲突/转折/悬念/情绪爆点），一章约 3~8 个。
                 3. chars 用原文人名，全篇统一（同一人不要两种写法）。
                 4. title/summary 必须具体到动作，不许写"发生了很多事"这类空话。
+                5. **对白必须逐字提取**：事件里只要有角色说话，lines 就要按先后顺序逐句摘录原文台词
+                   （每句带说话人，格式「角色名:台词」，台词文字照原文、不改写、不转述）；连续对话一句不漏。
+                   事件无对白才填空数组。台词是后续配音与口型验收的唯一真值，漏了就是哑剧。
                 """ + (platformReview ? PLATFORM_REVIEW_SCREENPLAY : "");
         String evUser = (title.isEmpty() ? "" : "书名/章节主题：" + title + "\n")
                 + "请从以下小说正文拆解事件：\n" + truncate(novelText, 16000);
@@ -130,9 +133,13 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
                 1. chars 锚点必须非空且覆盖全部出场角色；同一角色描述全篇一致。
                 2. 每个 shot：visual 非空；frames=时长秒数×24（2~6秒，即 48~144）；events 必须引用事件 id。
                 3. **events 字段绝不允许空数组**：空镜/环境/过场镜头也要绑定时间上最近的事件 id，确保每镜都能溯源。
-                4. 台词镜：lines 非空，台词逐字（后续配音与验收都以此为真值）。
+                4. 台词镜：lines 非空时，台词逐字照事件 lines 引用（后续配音与口型验收都以此为真值，
+                   不许省略、不许改写成旁白/转述）；有对白的事件尽量落成台词镜，但台词镜数量不设下限——
+                   无对白的剧情桥段允许全程动作镜，不因「没台词」判废。
                 5. 无台词反应镜：lines 用空数组，visual 写明动作与动作声（如憋笑、惊呼）。
                 6. shot_id 格式 zd-两位序号，与 id 一一对应；全篇 12~40 镜，节奏紧凑。
+                   镜头构成：台词镜（对白，static 短镜）/ 运镜镜（无台词，长镜配复杂运镜）/ 常规动作镜
+                   （叙事，static 或 slow）——运镜镜全片至少 2 个（见第 12b 条），台词镜与动作镜按剧情需要。
                 7. 开场 3 镜内必须立住钩子；每镜都有明确的戏剧职责。
                 运镜硬约束（cam 字段与 visual 里的运镜段必须一致，违一条即废）：
                 8. **一镜一主运镜**：cam.move 只填一种运动（static 也算一种）；禁止同时填两个方向矛盾的运动
@@ -162,7 +169,8 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
                 16. 三拍结构：每镜 visual 按「铺垫→动作→改变后的终态」组织——一镜必须让画面状态发生
                     一次可见改变，没有改变的镜头就是白拍。
                 17. 物理后果：写因带果——一个因带 1~2 个可见果（"门被摔上→墙上照片震歪、烛焰压弯"）；
-                    **台词镜（lines 非空）cam.move 必须 static 锁机位**（说话时多动作必漂脸，口型门会拦）。
+                    **台词镜（lines 非空）cam.move 必须 static 锁机位**（说话时多动作必漂脸，口型门会拦），
+                    台词镜 frames 用短镜（≤72 帧）——说话镜是短促的。
                 场景层硬约束（违一条即废）：
                 18. sceneSpec 覆盖 scenes 全部场景 ID，字段齐全；**同一物理空间全篇只用一个场景 ID**
                     （sceneSpec 一般 2~4 个，一镜一个新 ID 是错的）；同场景的 location/light/anchors
