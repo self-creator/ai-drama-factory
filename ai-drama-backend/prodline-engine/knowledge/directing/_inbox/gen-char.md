@@ -1,1 +1,2 @@
 - [WARN·单例] G2-从句代词 · zd-02：visual 从句用裸代词作主语，建议指名道姓  <!-- src:storyboard 2026-10-11 -->
+- [WARN·单例] G2-从句代词 · zd-01：visual 从句用裸代词作主语，建议指名道姓  <!-- src:storyboard 2026-10-11 -->

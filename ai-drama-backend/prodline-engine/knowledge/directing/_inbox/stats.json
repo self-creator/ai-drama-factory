@@ -8,7 +8,7 @@
   "layers": [
    "gen-char"
   ],
-  "last": "G2-从句代词 · zd-02：visual 从句用裸代词作主语，建议指名道姓"
+  "last": "G2-从句代词 · zd-01：visual 从句用裸代词作主语，建议指名道姓"
  },
  "E-疑似跳切": {
   "count": 3,
@@ -76,13 +76,24 @@
   "last": "H5-场景碎片化 · zd-01：8 个场景 ID 中有重复 location（如「某市某街东段，别墅卧室」）——同一物理空间应只用一个场景 ID（sbSystem 第18条）"
  },
  "K5·场景首镜未定场": {
-  "count": 1,
+  "count": 2,
   "sources": [
-   "storyboard.v3-20261011"
+   "storyboard.v3-20261011",
+   "storyboard"
   ],
   "layers": [
    "gen-block"
   ],
-  "last": "K5-场景首镜未定场 · zd-07：场景「z07」首镜无大全景/空镜定场——先花 1 秒让模型认片场"
+  "last": "K5-场景首镜未定场 · zd-07：场景「s04」首镜无大全景/空镜定场——先花 1 秒让模型认片场"
+ },
+ "D-钩子缺景别": {
+  "count": 1,
+  "sources": [
+   "storyboard"
+  ],
+  "layers": [
+   "gen-cam"
+  ],
+  "last": "D-钩子缺景别 · zd-01：开场 3 镜内无特写/大全景/远景——钩子立不住（sbSystem 第12条）"
  }
 }
