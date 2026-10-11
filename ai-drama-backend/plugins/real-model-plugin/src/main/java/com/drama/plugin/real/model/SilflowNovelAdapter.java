@@ -122,7 +122,7 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
                  "scenes":["场景ID如 s01（自拟短ID，禁止照抄本示例的 ID 或示例里的任何专名）"],
                  "sceneSpec":{"s01":{"location":"按本剧剧情自拟的精确地点","timeOfDay":"具体时段（黄昏后/凌晨）","light":"光源方向与色温（西侧低角度橙光）","anchors":["3件可见环境实物","来自本剧剧情","不得虚构示例外实物"],"weather":"天气"}},
                  "shots":[
-                  {"id":1,"shot_id":"zd-01","scene":"雪镇街口",
+                  {"id":1,"shot_id":"zd-01","scene":"s01",
                    "visual":"画面描述：景别/机位角度/光线 + 指名角色的可拍动作（含物理后果）+ 改变后的终态 + 运镜段，110字内",
                    "cam":{"move":"dolly in|pan left|crane up|static 等，一种","speed":"slow|steady|fast","framing":"移动中保持谁/什么在画面可读处"},
                    "blocking":{"who":["苏青:床沿坐,朝画左","林婉:跪地毯,朝画右"],"landmark":"床-地毯（主导接触线=轴线）"},
@@ -145,8 +145,11 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
                 8. **一镜一主运镜**：cam.move 只填一种运动（static 也算一种）；禁止同时填两个方向矛盾的运动
                    （如 dolly in 与 dolly out、pan left 与 pan right 出现在同一镜）。
                 8b. **visual 运镜段与 cam 必须同向**：cam.move=static 时 visual 禁止出现推/拉/摇/移/推进/
-                   转向等运动动词——视点切换写"切至"不写"推向"（如"镜头切至林婉视角"）；
-                   cam.move=dolly in 时 visual 必须同写推进。矛盾 = gen 期模型随机二选一。
+                   转向等运动动词——视点切换时直接描述新画面主体（如"林婉的脸占满画面"），
+                   禁止以"镜头"作主语开头；cam.move=dolly in 时 visual 必须同写推进。矛盾 = gen 期模型随机二选一。
+                8c. **visual 首句禁转场词**：visual 是"观众看到的画面"而非剪辑台指令，首句必须直接落在
+                   画面主体（人物/道具/环境）上；禁止"镜头切至/镜头推向/镜头拉远/镜头摇/镜头移"这类
+                   转场词作主语或开头；视点切换与运镜用"画面……"这类中性表述收在句末，不得每镜都以"镜头切至"开头。
                 9. 速度匹配时长：frames≤72（≤3秒）只允许 static/slow 简单运动；复杂运动（crane/orbit/whip pan/dolly）
                    只给 frames≥120 的长镜；**长镜（≥120帧）必须配复杂运镜，禁止长镜也 static**——长短镜与
                    动静镜一一对应，全片运镜才有起伏；情绪静场（对峙/对白）优先 static + 演员表演，不要为动而动。
@@ -196,6 +199,7 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
             if (o instanceof Map<?, ?> m && m.get("id") != null) evIds.add(String.valueOf(m.get("id")));
         }
         normalizeShots(shotList, evIds);
+        int fixedScenes = normalizeScenes(shotList, sbRoot);
         String novel = strOr(evRoot, "novel", title.isEmpty() ? "未命名" : title);
 
         Map<String, Object> eventsOut = new LinkedHashMap<>();
@@ -216,7 +220,8 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
         payload.put("events", eventsOut);
         payload.put("storyboard", storyboardOut);
         return StageResult.of(providerId(),
-                "分镜完成：" + evList.size() + " 事件 / " + shotList.size() + " 镜（silflow）",
+                "分镜完成：" + evList.size() + " 事件 / " + shotList.size() + " 镜（silflow）"
+                        + (fixedScenes > 0 ? "；已修正 " + fixedScenes + " 镜 scene 引用" : ""),
                 Json.write(payload));
     }
 
@@ -267,6 +272,35 @@ public class SilflowNovelAdapter implements NovelAdapter, Probeable {
             }
             shot.put("events", events);
         }
+    }
+
+    /** scene 引用归一化：LLM 偶发把 shot.scene 写成 sceneSpec[].location 的自然语言
+     * （而非 sceneSpec 的 key），导致下游 sceneRefMap 按 shot.scene 查不到场景参考图。
+     * 这里按 location→key 反查归一化；反查不到则归并到第一个 scene id（显式修正优于放任断裂）。
+     * 返回被修正的镜头数，供 summary 披露。 */
+    @SuppressWarnings("unchecked")
+    private static int normalizeScenes(List<?> shotList, Map<String, Object> sbRoot) {
+        Object ssObj = sbRoot.get("sceneSpec");
+        if (!(ssObj instanceof Map<?, ?> ss) || ss.isEmpty()) return 0;
+        Map<String, String> locToId = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> e : ss.entrySet()) {
+            if (e.getValue() instanceof Map<?, ?> spec && spec.get("location") != null) {
+                locToId.put(String.valueOf(spec.get("location")), String.valueOf(e.getKey()));
+            }
+        }
+        int fixed = 0;
+        for (Object o : shotList) {
+            if (!(o instanceof Map<?, ?> shot)) continue;
+            Object sc = shot.get("scene");
+            if (sc == null) continue;
+            String scStr = String.valueOf(sc);
+            if (ss.containsKey(scStr)) continue; // 已是合法 key
+            String mapped = locToId.get(scStr);
+            String target = mapped != null ? mapped : String.valueOf(ss.keySet().iterator().next());
+            ((Map<String, Object>) shot).put("scene", target);
+            fixed++;
+        }
+        return fixed;
     }
 
     @SuppressWarnings("unchecked")
