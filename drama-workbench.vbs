@@ -201,32 +201,15 @@ Else
 End If
 
 ' ---- 3.7) llama-server :8081 (local Qwen 27B, novel writing) ----
-'      Must cd into D:\soft\llama.cpp so the CUDA 13.4 runtime DLLs
-'      (cudart64_13.dll etc.) resolve. -ngl 22 = GPU offload baseline.
-Dim llamaDir, llamaExe, llamaModel, llamaLog, cmdLlama
-llamaDir   = "D:\soft\llama.cpp"
-llamaExe   = llamaDir & "\llama-server.exe"
-llamaModel = "D:\soft\ComfyUI\models\LLM\QQZ2026\Qwen3.8-27B-ZeroRefusal-UD-IQ4_XS-MTP-GGUF\Qwen3.8-27B-ZeroRefusal-UD-IQ4_XS-V3-Final-MTP.gguf"
-llamaLog   = tmpDir & "\llama-server-silent.log"
-If PortListening("8081") Then
-    Log "llama already running on 8081, skip"
-ElseIf Not fso.FileExists(llamaExe) Then
-    Log "[WARN] llama-server.exe not found, skip llama"
-ElseIf Not fso.FileExists(llamaModel) Then
-    Log "[WARN] gguf model not found, skip llama"
-Else
-    cmdLlama = "cmd /c cd /d " & q & llamaDir & q & _
-            " && " & q & llamaExe & q & _
-            " -m " & q & llamaModel & q & _
-            " -ngl 22 -c 8192 -t 12 --host 127.0.0.1 --port 8081 --no-reasoning-preserve" & _
-            " > " & q & llamaLog & q & " 2>&1"
-    If dryRun Then
-        Log "[dryrun] would start llama: " & cmdLlama
-    Else
-        Log "starting llama-server..."
-        sh.Run cmdLlama, 0, False
-    End If
-End If
+'      NOT started here anymore (2026-10-11): llama was resident and
+'      pinned ~13 GB RAM even when no novel was being written. It is now
+'      pulled up on demand by the backend (ensureLocalLlm) and stopped
+'      right after each writing job, so memory is only held during writes.
+'      Keep the block below as a reference in case manual startup is needed:
+'        cd /d D:\soft\llama.cpp && llama-server.exe -m
+'          D:\soft\ComfyUI\models\LLM\QQZ2026\...\Qwen3.8-27B-...-MTP.gguf
+'          -ngl 22 -c 8192 -t 12 --host 127.0.0.1 --port 8081 --no-reasoning-preserve
+
 
 ' ---- 4) wait for vite, then open the page ----
 Dim waited
