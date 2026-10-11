@@ -90,52 +90,21 @@
       </el-table>
     </el-card>
 
-    <!-- 最近动态：次要信息 -->
-    <el-row :gutter="16" class="card-gap">
-      <el-col :span="24">
-        <el-card shadow="never" class="fill-card">
-          <template #header>
-            <div class="card-header">
-              <span>最近动态</span>
-              <el-link type="primary" :underline="false" @click="$router.push('/notifications')">全部通知</el-link>
-            </div>
-          </template>
-          <el-empty v-if="!activity.length" description="暂无动态" :image-size="60" />
-          <el-timeline v-else>
-            <el-timeline-item
-              v-for="(a, i) in activity.slice(0, 8)"
-              :key="i"
-              :timestamp="relativeTime(a.at)"
-              :type="a.direction === 'IN' ? 'success' : a.type === 'DISTRIBUTION' ? 'primary' : 'info'"
-            >
-              <span class="activity-title">{{ a.title }}</span>
-              <span v-if="a.amount" class="mono" :style="{ color: a.direction === 'IN' ? '#67c23a' : '#f56c6c' }">
-                {{ a.direction === 'IN' ? '+' : '-' }}{{ a.amount }}
-              </span>
-              <div v-if="a.detail" class="muted" style="font-size: 12px">{{ a.detail }}</div>
-            </el-timeline-item>
-          </el-timeline>
-        </el-card>
-      </el-col>
-    </el-row>
   </div>
 </template>
 
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { Refresh, Plus, Reading, CircleCheck, Loading, CircleClose, MagicStick } from '@element-plus/icons-vue'
-import { workspaceApi } from '@/api/workspace'
 import { marketApi } from '@/api/market'
 import { novelDirectApi } from '@/api/novelDirect'
 import { useUserStore } from '@/stores/user'
 import PageHeader from '@/components/PageHeader.vue'
 import { ROLES } from '@/utils/constants'
-import { relativeTime } from '@/utils/format'
 import { isRunning, statusTextOf, statusType, fmtTime } from '@/utils/novelDirectStatus'
 
 const userStore = useUserStore()
 const loading = ref(false)
-const activity = ref([])
 /** 小说直通任务（一次性拉前 100 条，前端聚合统计 + 取最近几条）。 */
 const tasks = ref([])
 /** 链路条的原料：市场雷达 / 自有 ROI / 自有观察明细。全部可缺省（接口挂了就降级显示）。 */
@@ -245,11 +214,7 @@ const chainAdvice = computed(() => {
 async function load() {
   loading.value = true
   try {
-    const [ac, nd] = await Promise.all([
-      workspaceApi.activity().catch(() => []),
-      novelDirectApi.list(1, 100).catch(() => ({ items: [], total: 0 })),
-    ])
-    activity.value = Array.isArray(ac) ? ac : ac?.items || []
+    const nd = await novelDirectApi.list(1, 100).catch(() => ({ items: [], total: 0 }))
     tasks.value = nd.items || []
   } finally {
     loading.value = false
@@ -300,14 +265,6 @@ onMounted(async () => {
   align-items: center;
   justify-content: space-between;
 }
-.activity-title {
-  font-weight: 500;
-  margin-right: 8px;
-}
-.fill-card {
-  height: 100%;
-}
-
 /* ---- 生产链路 ---- */
 .chain-card :deep(.el-card__header) {
   padding: 12px 20px;
