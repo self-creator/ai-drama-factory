@@ -128,10 +128,12 @@ function clearAll() {
 }
 
 function gotoRef(refId) {
-  // 通知 refId 通常指向剧目，跳详情
+  // 站内通知 refId 指向 novel-direct 项目（分镜完成/素材完成/成片完成等里程碑通知，
+  // 后端 NotificationListener 用 String.valueOf(projectId) 落库）。
+  // 曾跳 drama-detail，但该路由已被 novel-direct 流程取代、路由表里已不存在，导致查看按钮静默失效。
   if (refId) {
     detailDialog.value = false
-    router.push({ name: 'drama-detail', params: { id: refId } })
+    router.push({ name: 'novel-direct', query: { id: refId } })
   }
 }
 
