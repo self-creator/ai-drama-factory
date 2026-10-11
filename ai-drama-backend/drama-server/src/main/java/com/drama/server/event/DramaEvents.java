@@ -79,4 +79,14 @@ public final class DramaEvents {
     public record InsufficientCredits(String projectId, String userId, StageKey stage,
                                       long balance, long required) {
     }
+
+    /**
+     * 小说直通产线（NovelDirect）关键节点：终态或里程碑。
+     *
+     * <p>NovelDirect 有独立状态机（不走 11 道工序的 StageKey），此前完全不发事件，
+     * 导致站内通知对这条产线整段空白。status 用 {@code NovelDirectProject.Status.name()}。
+     */
+    public record NovelDirectStatus(Long projectId, String userId, String status,
+                                    String title, String detail) {
+    }
 }

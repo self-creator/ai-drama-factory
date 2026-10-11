@@ -5,6 +5,7 @@ import com.drama.plugin.api.NovelAdapter;
 import com.drama.plugin.api.dto.StageRequest;
 import com.drama.plugin.api.dto.StageResult;
 import com.drama.plugin.api.util.Json;
+import com.drama.server.event.DramaEvents;
 import com.drama.server.kernel.DramaKernel;
 import com.drama.server.model.entity.AppUser;
 import com.drama.server.model.entity.NovelDirectProject;
@@ -13,6 +14,7 @@ import com.drama.server.security.CurrentUser;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
@@ -52,6 +54,7 @@ public class NovelDirectService {
     private final DramaKernel kernel;
     private final com.drama.server.repo.NovelLibraryRepo novelLibraryRepo;
     private final com.drama.server.repo.NovelDirectArtifactRepo artifactRepo;
+    private final ApplicationEventPublisher events;
 
     /** prodline 引擎模块根目录（Maven 统一管理，胖 jar 在 target/）。 */
     @Value("${drama.prodline.home:D:/project/code/ai-drama/ai-drama-backend/prodline-engine}")
@@ -69,11 +72,13 @@ public class NovelDirectService {
 
     public NovelDirectService(NovelDirectRepo repo, DramaKernel kernel,
                               com.drama.server.repo.NovelLibraryRepo novelLibraryRepo,
-                              com.drama.server.repo.NovelDirectArtifactRepo artifactRepo) {
+                              com.drama.server.repo.NovelDirectArtifactRepo artifactRepo,
+                              ApplicationEventPublisher events) {
         this.repo = repo;
         this.kernel = kernel;
         this.novelLibraryRepo = novelLibraryRepo;
         this.artifactRepo = artifactRepo;
+        this.events = events;
     }
 
     /** 创建直通任务并立即返回（适配在后台线程跑，前端轮询 GET /{id}）。 */
@@ -694,6 +699,8 @@ public class NovelDirectService {
             p.setCheckOverall(String.valueOf(check.getOrDefault("overall", "FAIL")));
             p.setStatus(NovelDirectProject.Status.DONE);
             repo.save(p);
+            notifyStatus(p, "DONE", "分镜自校验 " + p.getCheckOverall()
+                    + "，可前往确认编剧与分镜产物");
         } catch (Exception e) {
             log.error("[novel-direct] 分镜失败 id={}", id, e);
             p = repo.findById(id).orElse(p);
@@ -722,6 +729,17 @@ public class NovelDirectService {
         fresh.setStatus(NovelDirectProject.Status.FAILED);
         fresh.setErrorMsg(truncate(msg, 990));
         repo.save(fresh);
+        notifyStatus(fresh, "FAILED", truncate(msg, 500));
+    }
+
+    /** 关键节点发站内通知（通知失败不影响主流程）。 */
+    private void notifyStatus(NovelDirectProject p, String status, String detail) {
+        try {
+            events.publishEvent(new DramaEvents.NovelDirectStatus(
+                    p.getId(), p.getOwnerId(), status, p.getTitle(), detail));
+        } catch (RuntimeException ex) {
+            log.warn("[novel-direct] 通知发布失败 id={}: {}", p.getId(), ex.getMessage());
+        }
     }
 
     /** 调 prodline check CLI（creative 预设），输出 JSON 解析后返回。 */
@@ -1499,6 +1517,7 @@ public class NovelDirectService {
             p.setAssetJson(Json.write(asset));
             p.setStatus(NovelDirectProject.Status.ASSETS_DONE);
             repo.save(p);
+            notifyStatus(p, "ASSETS_DONE", "角色定妆图与场景图已出齐，可前往验收清单二次确认");
             freeComfyModels();   // 素材批完成即卸模型还卡（下一任务会自动重载）
         } catch (Exception e) {
             log.error("[novel-direct] 素材生成失败 id={}", id, e);
@@ -1722,6 +1741,9 @@ public class NovelDirectService {
                         q.setErrorMsg("成片生产失败（prodline run exit=" + code + "），可在出片节点重新执行");
                     }
                     repo.save(q);
+                    notifyStatus(q, q.getStatus().name(),
+                            code == 0 ? "成片已产出，可前往查看或导出"
+                                    : "成片生产失败（exit=" + code + "），可在出片节点重新执行");
                 }
             });
             p.setStatus(NovelDirectProject.Status.PRODUCTION_RUNNING);

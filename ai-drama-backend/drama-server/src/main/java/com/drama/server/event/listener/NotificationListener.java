@@ -117,6 +117,43 @@ public class NotificationListener {
         }
     }
 
+    /** 小说直通产线（NovelDirect）关键节点：终态/里程碑通知。 */
+    @EventListener
+    public void onNovelDirectStatus(DramaEvents.NovelDirectStatus e) {
+        try {
+            if (e.userId() == null || e.status() == null) {
+                return;
+            }
+            AppNotification n = new AppNotification();
+            n.setUserId(e.userId());
+            n.setLevel(levelOf(e.status()));
+            n.setTitle(titleOf(e.status()) + "：" + (e.title() == null ? "" : e.title()));
+            n.setBody(e.detail() == null ? "" : e.detail());
+            n.setRefId(e.projectId() == null ? null : String.valueOf(e.projectId()));
+            noticeRepo.save(n);
+        } catch (RuntimeException ex) {
+            log.warn("[listener] 直通产线通知落库失败: {}", ex.getMessage());
+        }
+    }
+
+    private String levelOf(String status) {
+        return switch (status) {
+            case "PRODUCTION_FAILED", "FAILED" -> AppNotification.Level.ERROR.name();
+            default -> AppNotification.Level.INFO.name();
+        };
+    }
+
+    private String titleOf(String status) {
+        return switch (status) {
+            case "DONE" -> "分镜完成";
+            case "ASSETS_DONE" -> "素材完成";
+            case "PRODUCTION_DONE" -> "成片完成";
+            case "PRODUCTION_FAILED" -> "成片失败";
+            case "FAILED" -> "生产失败";
+            default -> "状态更新";
+        };
+    }
+
     /** 充值后复位告警水位。 */
     public void resetAlertWatermark(String userId) {
         alertFired.remove(userId);
