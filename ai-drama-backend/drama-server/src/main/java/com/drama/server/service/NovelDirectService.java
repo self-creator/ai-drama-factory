@@ -1404,9 +1404,24 @@ public class NovelDirectService {
             String tpl = Files.readString(Path.of(projectsRoot, "_templates", "qwen_t2i_workflow.json"),
                     StandardCharsets.UTF_8);
 
-            // ── ③ 逐角色出定妆卡 ──────────────────────────────────────
+            // ── ③ 逐角色出定妆卡 + Edit-2511 一致性变体 ─────────────────
             List<Map<String, Object>> cardRows = new ArrayList<>();
             long seed = System.currentTimeMillis() % 100000000L;
+            // Edit 变体：模板与参考图目录就绪（模板缺失/解析失败时变体跳过，基准卡不受影响）
+            String editTpl = null;
+            try {
+                editTpl = Files.readString(Path.of(projectsRoot, "_templates",
+                        "qwen_image_edit_2511_workflow.json"), StandardCharsets.UTF_8);
+            } catch (Exception e) {
+                log.warn("[novel-direct] Edit-2511 模板缺失，变体跳过：{}", e.getMessage());
+            }
+            Path refDir = Path.of(comfyInput, "ND" + id + "_refs");
+            Files.createDirectories(refDir);
+            // 标准变体集：{文件后缀, 变体描述}——同一张基准脸出不同角度/表情，供 H3 出片与验收
+            String[][] variants = {
+                    {"侧脸", "45度侧脸半身照，身体与头部转向侧面"},
+                    {"情绪", "面带微笑的情绪照，眼神有戏"},
+            };
             for (Map.Entry<String, Object> e : chars.entrySet()) {
                 String name = e.getKey();
                 String anchor = String.valueOf(e.getValue());
@@ -1424,6 +1439,38 @@ public class NovelDirectService {
                 row.put("seed", seed);
                 row.put("source", "ai");
                 cardRows.add(row);
+
+                // ── Edit 一致性变体：以基准卡为参考图出同脸变体 ──────────
+                if (editTpl != null && Boolean.TRUE.equals(row.get("ok"))) {
+                    Files.copy(out, refDir.resolve(name + ".png"),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    String refImg = "ND" + id + "_refs/" + name + ".png";
+                    for (String[] v : variants) {
+                        Path vout = cards.resolve(name + "-" + v[0] + ".png");
+                        Map<String, Object> vrow = new LinkedHashMap<>();
+                        vrow.put("type", "char");
+                        vrow.put("name", name);
+                        vrow.put("variant", v[0]);
+                        vrow.put("refFile", out.toString());
+                        vrow.put("file", vout.toString());
+                        vrow.put("source", "ai-edit");
+                        try {
+                            String vprompt = "同一个人物，" + v[1]
+                                    + "，保持面部特征、发型、五官与参考图完全一致，纯色浅灰背景，写实风格";
+                            vrow.put("prompt", vprompt);
+                            long vseed = seed += 104729;
+                            genImage(editTpl, refImg, vprompt, vseed,
+                                    "nd_" + id + "_char_" + sanitize(name) + "_" + sanitize(v[0]), vout);
+                            vrow.put("ok", Files.size(vout) > 0);
+                            vrow.put("seed", vseed);
+                        } catch (Exception ve) {
+                            vrow.put("ok", false);
+                            vrow.put("error", truncate(String.valueOf(ve.getMessage()), 300));
+                            log.warn("[novel-direct] Edit 变体失败 id={} {} {}：{}", id, name, v[0], ve.getMessage());
+                        }
+                        cardRows.add(vrow);
+                    }
+                }
             }
 
             // ── ④ 逐场景出场景图（sceneSpec 有细节时用之，空间锚点不漂）──
@@ -1464,10 +1511,8 @@ public class NovelDirectService {
                 sceneRows.add(row);
             }
 
-            // ── ⑤ 参考图拷进 ComfyUI input（gen 阶段 REF_IMAGE 用）────
+            // ── ⑤ 参考图拷进 ComfyUI input（gen 阶段 REF_IMAGE 用；refDir 已在③创建）────
             String refDirName = "ND" + id + "_refs";
-            Path refDir = Path.of(comfyInput, refDirName);
-            Files.createDirectories(refDir);
             Map<String, String> refMap = new LinkedHashMap<>();
             for (Object o : shots) {
                 Map<String, Object> shot = (Map<String, Object>) o;
@@ -1796,8 +1841,17 @@ public class NovelDirectService {
 
     /** Qwen-Image t2i：提交工作流 → 轮询 → 从 ComfyUI output 拷出到目标路径。 */
     private void genImage(String tpl, String prompt, long seed, String prefix, Path out) throws Exception {
-        String wf = tpl.replace("$PROMPT", jsonEscape(prompt))
-                .replace("$NEG", "")
+        genImage(tpl, null, prompt, seed, prefix, out);
+    }
+
+    /**
+     * 通用出图：refImg 非空时走 Edit 工作流（模板需含 $REFIMG 占位，值为 ComfyUI input 相对路径），
+     * 否则走文生图。其余流程（POST /prompt → 轮询 → 拷图）两者共用。
+     */
+    private void genImage(String tpl, String refImg, String prompt, long seed, String prefix, Path out) throws Exception {
+        String wf = tpl.replace("$PROMPT", jsonEscape(prompt));
+        if (refImg != null) wf = wf.replace("$REFIMG", jsonEscape(refImg));
+        wf = wf.replace("$NEG", "")
                 .replace("$SEED", String.valueOf(seed))
                 .replace("$PREFIX", prefix);
         java.net.http.HttpClient client = java.net.http.HttpClient.newHttpClient();
@@ -1984,7 +2038,8 @@ public class NovelDirectService {
                     if (o instanceof Map<?, ?> m && target.toString().equals(String.valueOf(m.get("file")))) {
                         ((Map<String, Object>) m).put("source", "user-upload");
                         ((Map<String, Object>) m).put("originName", filename);
-                        if ("cards".equals(key)) isCharCard = true;
+                        // 变体卡不属于 H3 参考图（refs 只放基准卡），替换后不刷 refDir
+                        if ("cards".equals(key) && m.get("variant") == null) isCharCard = true;
                     }
                 }
                 asset.put(key, rows);
@@ -2026,6 +2081,13 @@ public class NovelDirectService {
             ensureComfy();
             String tpl = Files.readString(Path.of(projectsRoot, "_templates", "qwen_t2i_workflow.json"),
                     StandardCharsets.UTF_8);
+            String editTpl = null;
+            try {
+                editTpl = Files.readString(Path.of(projectsRoot, "_templates",
+                        "qwen_image_edit_2511_workflow.json"), StandardCharsets.UTF_8);
+            } catch (Exception e) {
+                log.warn("[novel-direct] Edit-2511 模板缺失，变体重生成将失败：{}", e.getMessage());
+            }
 
             Map<String, Object> asset = Json.readObject(p.getAssetJson());
             boolean isCharCard = false;
@@ -2045,11 +2107,27 @@ public class NovelDirectService {
                     }
                     m.put("prompt", effectivePrompt);
                     m.put("seed", seed);
-                    m.put("source", "ai-regenerated");
+                    m.put("source", m.get("variant") != null ? "ai-edit-regenerated" : "ai-regenerated");
                     m.put("regeneratedAt", LocalDateTime.now().toString());
-                    genImage(tpl, effectivePrompt, seed, "nd_" + id + "_" + key.replace("s", "") + "_" + sanitize(String.valueOf(m.get("name"))), target);
+                    if (m.get("variant") != null) {
+                        // 变体行：以基准卡（refFile）为参考走 Edit-2511，保持同脸
+                        if (editTpl == null) throw new IllegalStateException("Edit-2511 模板缺失，无法重生成变体");
+                        Path refFile = Path.of(String.valueOf(m.get("refFile")));
+                        if (!Files.isRegularFile(refFile)) {
+                            throw new IllegalStateException("变体的基准卡不存在：" + refFile);
+                        }
+                        String refImg = "ND" + id + "_refs/" + refFile.getFileName();
+                        Files.createDirectories(Path.of(comfyInput, "ND" + id + "_refs"));
+                        Files.copy(refFile, Path.of(comfyInput, refImg),
+                                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        genImage(editTpl, refImg, effectivePrompt, seed,
+                                "nd_" + id + "_char_" + sanitize(String.valueOf(m.get("name")))
+                                        + "_" + sanitize(String.valueOf(m.get("variant"))), target);
+                    } else {
+                        genImage(tpl, effectivePrompt, seed, "nd_" + id + "_" + key.replace("s", "") + "_" + sanitize(String.valueOf(m.get("name"))), target);
+                    }
                     m.put("ok", Files.size(target) > 0);
-                    if ("cards".equals(key)) isCharCard = true;
+                    if ("cards".equals(key) && m.get("variant") == null) isCharCard = true;
                 }
                 asset.put(key, rows);
             }

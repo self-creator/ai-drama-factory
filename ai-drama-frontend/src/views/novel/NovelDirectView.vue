@@ -258,8 +258,11 @@
                   <div class="asset-name">
                     <el-tag size="small" :type="a.type === 'char' ? 'primary' : 'warning'">{{ a.type === 'char' ? '角色' : '场景' }}</el-tag>
                     {{ a.name }}
+                    <el-tooltip v-if="a.variant" content="以该角色基准定妆卡为参考，用 Edit-2511 生成的一致性变体" placement="top">
+                      <el-tag size="small" type="info">变体·{{ a.variant }}</el-tag>
+                    </el-tooltip>
                     <el-tag v-if="a.source === 'user-upload'" size="small" type="success">已替换</el-tag>
-                    <el-tag v-else-if="a.source === 'ai-regenerated'" size="small" type="warning">已重生成</el-tag>
+                    <el-tag v-else-if="['ai-regenerated','ai-edit-regenerated'].includes(a.source)" size="small" type="warning">已重生成</el-tag>
                   </div>
                   <el-input v-model="assetPromptEdits[a.file]" type="textarea" :rows="2" size="small" class="mb4"
                     placeholder="提示词（可修改后点「重生成」）" />
