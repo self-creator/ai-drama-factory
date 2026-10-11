@@ -44,7 +44,7 @@ public final class SelfTest {
      * T21–T41 全没跑）。写死数字是一次**显式**的代价，换"少跑必然变红"；
      * 不一致时输出里会直接给出正确数字，照抄即可（零猜测成本）。
      */
-    private static final int EXPECTED_CHECKS = 152;   // 改断言后按输出提示同步改（T17 参考图槽位 +1、gates.pictureRefs 专项门禁 +1、T48 事件图谱与双模块 +12、T48 扩展阶段按需挂载 +1、T49 标准模板 +1、T49 shotlang WARN 观察段 +3；2026-10-09 boot 必选项为既有断言的内容强化，不新增条数）
+    private static final int EXPECTED_CHECKS = 153;   // 改断言后按输出提示同步改（T17 参考图槽位 +1、gates.pictureRefs 专项门禁 +1、T48 事件图谱与双模块 +12、T48 扩展阶段按需挂载 +1、T49 标准模板 +1、T49 shotlang WARN 观察段 +3、T49 I4 fail-closed +1；2026-10-09 boot 必选项为既有断言的内容强化，不新增条数）
 
     /** 实际执行的断言条数（check 的"真值表"条数，不受早期 return 影响）。 */
     private static int executedChecks = 0;
@@ -510,6 +510,20 @@ public final class SelfTest {
             check("T49 观察段: storyboard 不存在 → PASS 跳过",
                     "PASS".equals(noSb.status()) && noSb.data().containsKey("note"),
                     "data=" + noSb.data());
+
+            // 2026-10-11 I4 fail-closed：桩脚本报 I4 超短台词 FAIL → 段 FAIL 点名；
+            // 同份报告里其他判据（X-判据）仍只记不拦——单条判据升级不株连整段。
+            Files.writeString(dramaExt.resolve("shotlang_check.py"),
+                    "import json,sys\n"
+                    + "print(json.dumps({'overall':'FAIL','fails':[['s3','I4-超短台词','净台词仅 1 字'],"
+                    + "['s1','X-判据','别的硬伤']],'warns':[]}))\n"
+                    + "sys.exit(2)\n", StandardCharsets.UTF_8);
+            var i4 = GatesPlugin.shotlangWarn(Map.of(
+                    "storyboard", sb.toString(), "gateScript", anchor.toString(), "python", "python"));
+            check("T49 观察段: I4 超短台词 FAIL → 段 FAIL（fail-closed 点名）；非 I4 FAIL（X-判据）仍不拦",
+                    "FAIL".equals(i4.status()) && String.valueOf(i4.data().get("why")).contains("I4")
+                            && String.valueOf(i4.data().get("shortDialogue")).contains("净台词仅 1 字"),
+                    "status=" + i4.status() + " data=" + i4.data());
         } finally {
             // 临时目录留给系统清理（自检零依赖原则：不装不卸）
         }

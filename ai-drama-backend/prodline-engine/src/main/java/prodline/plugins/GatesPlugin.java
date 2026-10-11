@@ -38,6 +38,7 @@ public final class GatesPlugin implements Capability {
         ctx.registerAction("gates.storyboard", StoryboardGate::check);
         // 2026-10-11 W2-4：shotlang 分镜语言六层判据 WARN 观察段。只记不拦（两周观察期，
         // 误伤率 0 才议转硬门禁）；脚本不存/定位失败/跑挂一律跳过——存量项目零感知。
+        // 例外（同日 I4 fail-closed）：≤2 字超短台词有生成期实证硬伤（见 shotlangWarn javadoc）。
         ctx.registerAction("gates.shotlangWarn", GatesPlugin::shotlangWarn);
         // 参考图绑定专项门禁（2026-10-06 起始帧缺绑事故）：与 G0 第⑤判据同源（StoryboardGate.pictureErrors），
         // 但只吃 storyboard 一个必填、不引入 charsDir/scenesDir/visualBasis 依赖 —— 供 refs 出片流在
@@ -73,7 +74,10 @@ public final class GatesPlugin implements Capability {
     /** 按名派发（自检也可直接调用，保证"注册了什么"与"验了什么"是同一条路径）。 */
     /**
      * W2-4 shotlang 分镜语言 WARN 观察段：跑 drama-ext/shotlang_check.py（A~K 六层判据），
-     * 结论写报告落盘，**任何情况都 PASS**——它是观察哨不是闸门。
+     * 结论写报告落盘。A~K 判据**只记不拦**（观察哨），唯一例外是 I4 超短台词：
+     * ≤2 字台词 H3 发不出声有生成期实证（禁忌之夏 zd-02「妈……」whisper sim 0.00、
+     * zd-05「吻我。」sim 0.167——放行 = 烧完整轮 GPU 后验收必挂），故 I4 FAIL 时本段
+     * fail-closed 拦截，其余判据的硬门禁化仍走两周误伤率 0 的看板纪律。
      *
      * <p>脚本定位不新增 profile 绑定：从既有键（gateScript/qcScript/upscaleScript 任一）
      * 反推 prodline-capability/plugins 根，取其 drama-ext 兄弟目录——存量 profile 零改动；
@@ -151,9 +155,30 @@ public final class GatesPlugin implements Capability {
             Files.writeString(out, Json.write(report), StandardCharsets.UTF_8);
             d.put("report", out.toString());
         } catch (Exception e) {
-            d.put("reportError", "报告写盘失败（观察段仍 PASS）：" + e.getMessage());
+            d.put("reportError", "报告写盘失败（本段结论不受影响）：" + e.getMessage());
         }
-        d.put("note", "WARN 观察段：只记不拦；转硬门禁需两周误伤率 0 的看板证据（accept_dashboard）");
+        // I4 fail-closed：≤2 字超短台词是生成期实证硬伤（见 javadoc），放行等于白烧 GPU。
+        // 只认脚本侧判据编号 I4 开头的 FAIL；其余判据（含别的 FAIL 类）维持"只记不拦"的
+        // W2-4 观察纪律——单条判据升级不株连整段转硬门禁。
+        List<String> shortLines = new ArrayList<>();
+        if (parsed != null) {
+            for (Object row : Json.arr(parsed, "fails")) {
+                if (!(row instanceof List<?> l) || l.size() < 2) continue;
+                if (!String.valueOf(l.get(1)).startsWith("I4")) continue;
+                shortLines.add(l.size() > 2
+                        ? String.valueOf(l.get(0)) + ": " + String.valueOf(l.get(2))
+                        : String.valueOf(l.get(0)));
+            }
+        }
+        if (!shortLines.isEmpty()) {
+            d.put("shortDialogue", shortLines);
+            d.put("why", "I4 超短台词 fail-closed：分镜存在净台词 ≤2 字的台词（H3 发不出声——禁忌之夏 "
+                    + "zd-02/zd-05 生成期实证：whisper sim 0.00/0.167，放行 = 烧完整轮 GPU 后验收必挂）。"
+                    + "处置：把台词并入前后句或拉长到 ≥3 字后重跑本分镜阶段： " + shortLines);
+            return Capability.ActionResult.fail(d);
+        }
+        d.put("note", "WARN 观察段：A~K 只记不拦（转硬门禁需两周误伤率 0 的看板证据，accept_dashboard）；"
+                + "I4 超短台词 fail-closed（生成期实证硬伤）");
         return Capability.ActionResult.pass(d);
     }
 

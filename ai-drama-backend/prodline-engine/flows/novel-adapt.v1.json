@@ -80,7 +80,7 @@
     "qcScript": "@paths.qcScript",
     "python": "@paths.python"
    },
-   "_note": "W2-4（2026-10-11）shotlang 分镜语言六层判据 WARN 观察段：A~K 判据只记不拦，报告落 storyboard 同目录 _shotlang_warn.json；脚本从 gateScript/qcScript 反推 drama-ext（存量 profile 零改动、零新增绑定），经验库 knowledge/directing 在则顺手 --store 进料。转硬门禁需 accept_dashboard 两周误伤率 0 的证据。",
+   "_note": "W2-4（2026-10-11）shotlang 分镜语言六层判据 WARN 观察段：A~K 判据只记不拦，报告落 storyboard 同目录 _shotlang_warn.json；脚本从 gateScript/qcScript 反推 drama-ext（存量 profile 零改动、零新增绑定），经验库 knowledge/directing 在则顺手 --store 进料。A~K 转硬门禁需 accept_dashboard 两周误伤率 0 的证据。例外（同日）：I4 超短台词（净台词 ≤2 字）fail-closed——H3 发不出声有生成期实证（禁忌之夏 zd-02/zd-05 whisper sim 0.00/0.167），放行 = 白烧整轮 GPU 后验收必挂，故 g0lang 对 I4 FAIL 直接拦停，处置为改台词后重跑分镜阶段。",
    "waits": [
     "stage.graph.done"
    ]
