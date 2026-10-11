@@ -1,10 +1,12 @@
 Option Explicit
 ' ============================================================
-' Drama Workbench STOPPER - stops backend(:8080) + frontend(:5173)
+' Drama Workbench STOPPER - stops ALL workbench-related services:
+'   backend(:8080) + frontend(:5173) + ComfyUI(:8188)
+'   + H3 WebUI(:7860) + llama-server(:8081).
+'   PostgreSQL is left alone (database service, not GPU).
 '
 ' Kills by PID resolved from the listening port, so it can never
-' hit another project's java/node. PostgreSQL and the resident
-' llama-server (Qwen on :8081) are deliberately left alone.
+' hit another project's java/node.
 '
 ' Log  : %USERPROFILE%\Desktop\drama-workbench.log
 ' Usage: double click               -> stop both, show result
@@ -60,7 +62,7 @@ End Function
 Log "=== stop-workbench (dryrun=" & dryRun & ") ==="
 
 Dim ports, i, port, pid, report
-ports = Array("8080", "5173")
+ports = Array("8080", "5173", "8188", "7860", "8081")
 report = ""
 
 For i = 0 To UBound(ports)
@@ -86,7 +88,7 @@ For i = 0 To UBound(ports)
     End If
 Next
 
-report = report & vbCrLf & "PostgreSQL and Qwen(:8081) left untouched."
+report = report & vbCrLf & "PostgreSQL left untouched (database service)."
 
 If dryRun Then
     Log "[dryrun] done."
