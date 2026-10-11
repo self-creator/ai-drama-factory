@@ -219,7 +219,7 @@
         </el-collapse>
 
         <!-- ④ 素材生成与验收 -->
-        <el-collapse v-if="detail && ['CONFIRMED','ASSETS_RUNNING','ASSETS_DONE','COMFY_BOOTING','PRODUCTION_RUNNING','PRODUCTION_DONE','PRODUCTION_FAILED'].includes(detail.status)" v-model="stepOpen" class="step-collapse mb">
+        <el-collapse v-if="detail && ['CONFIRMED','ASSETS_RUNNING','ASSETS_DONE','COMFY_BOOTING','PRODUCTION_RUNNING','PRODUCTION_DONE','PRODUCTION_FAILED','FAILED'].includes(detail.status)" v-model="stepOpen" class="step-collapse mb">
         <el-collapse-item :name="4">
           <template #title>
             <b>④ 素材生成与验收</b>
