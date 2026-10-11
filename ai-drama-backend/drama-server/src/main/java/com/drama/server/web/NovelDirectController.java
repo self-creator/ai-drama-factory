@@ -57,6 +57,47 @@ public class NovelDirectController {
         return service.screenplayConfirm(id);
     }
 
+    /** 从指定节点重新执行（回退该节点及下游）。stage ∈ screenplay|storyboard|assets|produce。 */
+    @PostMapping("/{id}/rerun")
+    public Map<String, Object> rerun(@PathVariable Long id, @RequestParam String stage) {
+        CurrentUser.require();
+        return service.rerun(id, stage);
+    }
+
+    /** 出片验收失败后：调 accept_loop 出两档分类（B 重出 / C 豁免），供前端决策面板勾选。 */
+    @PostMapping("/{id}/accept-classify")
+    public Map<String, Object> acceptClassify(@PathVariable Long id) {
+        CurrentUser.require();
+        return service.acceptClassify(id);
+    }
+
+    public record RegenShotsBody(List<Integer> shots) {
+    }
+
+    /** 单镜重出：只重出勾选的失败镜（gen.only 补丁 + 换 seed），重走下游验收链。 */
+    @PostMapping("/{id}/regen-shots")
+    public Map<String, Object> regenShots(@PathVariable Long id, @RequestBody RegenShotsBody body) {
+        CurrentUser.require();
+        return service.regenShots(id, body == null ? null : body.shots());
+    }
+
+    public record WaiveBody(String shot, String reason) {
+    }
+
+    /** 豁免留痕：人判豁免写进 _flips.jsonl（喂门槛校准）。 */
+    @PostMapping("/{id}/waive-shot")
+    public Map<String, Object> waiveShot(@PathVariable Long id, @RequestBody WaiveBody body) {
+        CurrentUser.require();
+        return service.waiveShot(id, body == null ? null : body.shot(), body == null ? null : body.reason());
+    }
+
+    /** 自学习看板：门槛指标（一次通过率/翻转率/误报率）+ 升级候选 + 两周0误伤升硬门禁提示。 */
+    @GetMapping("/self-learning")
+    public Map<String, Object> selfLearning() {
+        CurrentUser.require();
+        return service.selfLearning();
+    }
+
     @PostMapping
     public Map<String, Object> create(@RequestBody CreateBody body) {
         CurrentUser.require();

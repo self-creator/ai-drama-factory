@@ -11,6 +11,16 @@ export const novelDirectApi = {
   /** 删除历史任务（force=true 才允许删「进行中」的）。只删记录，不动落盘目录。 */
   remove: (id, force = false) => http.delete(`/novel-direct/${id}`, { params: { force } }),
   confirm: (id) => http.post(`/novel-direct/${id}/confirm`),
+  /** 从指定节点重新执行（回退该节点及下游）。stage ∈ screenplay|storyboard|assets|produce。 */
+  rerun: (id, stage) => http.post(`/novel-direct/${id}/rerun`, null, { params: { stage } }),
+  /** 出片验收失败后：调 accept_loop 出两档分类（B 重出 / C 豁免）。 */
+  acceptClassify: (id) => http.post(`/novel-direct/${id}/accept-classify`),
+  /** 单镜重出：只重出勾选的失败镜（gen.only 补丁）。 */
+  regenShots: (id, shots) => http.post(`/novel-direct/${id}/regen-shots`, { shots }),
+  /** 豁免留痕：人判豁免写进 _flips.jsonl。 */
+  waiveShot: (id, shot, reason) => http.post(`/novel-direct/${id}/waive-shot`, { shot, reason }),
+  /** 自学习看板：门槛指标 + 升级候选 + 两周0误伤升硬门禁提示。 */
+  selfLearning: () => http.get('/novel-direct/self-learning'),
   generateAssets: (id) => http.post(`/novel-direct/${id}/generate-assets`),
   produce: (id) => http.post(`/novel-direct/${id}/produce`),
   upload: (id, target, file) => {

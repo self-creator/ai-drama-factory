@@ -11,7 +11,7 @@ import com.drama.server.repo.MarketOwnObservationRepository;
 import com.drama.server.repo.MarketSnapshotRepository;
 import com.drama.server.security.AuthFilter;
 import com.drama.server.security.CurrentUser;
-import com.drama.server.service.DramaService;
+import com.drama.server.service.NovelDirectService;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -47,19 +47,19 @@ public class MarketController {
     private final MarketSnapshotRepository snapshotRepo;
     private final MarketOwnObservationRepository ownRepo;
     private final DramaKernel kernel;
-    private final DramaService dramaService;
+    private final NovelDirectService novelDirectService;
     private final MarketCollectService collectService;
     private final MarketRadarService radarService;
 
     public MarketController(MarketSnapshotRepository snapshotRepo,
                             MarketOwnObservationRepository ownRepo,
-                            DramaKernel kernel, DramaService dramaService,
+                            DramaKernel kernel, NovelDirectService novelDirectService,
                             MarketCollectService collectService,
                             MarketRadarService radarService) {
         this.snapshotRepo = snapshotRepo;
         this.ownRepo = ownRepo;
         this.kernel = kernel;
-        this.dramaService = dramaService;
+        this.novelDirectService = novelDirectService;
         this.collectService = collectService;
         this.radarService = radarService;
     }
@@ -286,7 +286,15 @@ public class MarketController {
         if (projectId == null || projectId.isBlank()) {
             throw new IllegalArgumentException("projectId 不能为空");
         }
-        dramaService.requireOwned(projectId);
+        // 2026-10-11：自有发行观察改挂 novel-direct 任务（用户已弃老 PF4J 剧集体系）。
+        // projectId 存 novel-direct 的 Long id 字符串形式，校验走 novel-direct 归属。
+        long ndId;
+        try {
+            ndId = Long.parseLong(projectId);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("projectId 必须是 novel-direct 任务 id：" + projectId);
+        }
+        novelDirectService.requireOwned(ndId);
 
         MarketOwnObservation o = new MarketOwnObservation();
         o.setProjectId(projectId);

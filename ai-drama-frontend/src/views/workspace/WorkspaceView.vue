@@ -3,11 +3,11 @@
     <PageHeader title="我的工作台" :subtitle="`${userStore.displayName} · ${ROLES[userStore.role] || ''}`">
       <template #actions>
         <el-button :icon="Refresh" @click="load">刷新</el-button>
-        <el-button type="primary" :icon="Plus" @click="$router.push('/dramas')">去创作</el-button>
+        <el-button type="primary" :icon="Plus" @click="$router.push('/novel-direct')">去创作</el-button>
       </template>
     </PageHeader>
 
-    <!-- 统计卡片 -->
+    <!-- 统计卡片：小说直通任务口径 -->
     <el-row :gutter="16" class="card-gap">
       <el-col v-for="s in statCards" :key="s.label" :span="6">
         <el-card shadow="never" class="stat-card">
@@ -20,10 +20,7 @@
       </el-col>
     </el-row>
 
-    <!-- 生产链路：调研 → 创作 → 发布 → 反馈。
-         与统计卡片同属"概览层"（剧集仍是页面内容主体），所以紧贴统计卡片、位于剧集之前。
-         只做**只读摘要 + 跳转** —— 触发采集 / 记录观察要 ADMIN、EDITOR，
-         而工作台全员可见，把写操作搬进来等于在首页开了个权限口子。 -->
+    <!-- 生产链路：调研 → 创作 → 反馈 -->
     <el-card shadow="never" class="card-gap chain-card">
       <template #header>
         <div class="card-header">
@@ -48,66 +45,53 @@
           <div class="chain-detail">{{ s.detail }}</div>
         </div>
       </div>
-      <!-- 闭环就靠这一行：没有它，上面四格只是四个并排的链接 -->
+      <!-- 闭环就靠这一行：没有它，上面三格只是三个并排的链接 -->
       <div v-if="chainAdvice" class="chain-advice">
         <el-icon><MagicStick /></el-icon>
         <span>{{ chainAdvice }}</span>
       </div>
     </el-card>
 
-    <!-- 我的剧集项目：页面主体，置顶突出 -->
+    <!-- 我的编剧任务：页面主体，置顶突出 -->
     <el-card shadow="never" class="card-gap feature-card">
       <template #header>
         <div class="feature-header">
-          <span class="feature-title">我的剧集项目</span>
-          <el-link type="primary" :underline="false" class="feature-more" @click="$router.push('/dramas')">
+          <span class="feature-title">我的编剧任务</span>
+          <el-link type="primary" :underline="false" class="feature-more" @click="$router.push('/novel-history')">
             全部
           </el-link>
         </div>
       </template>
-      <el-table :data="projects" size="default" stripe class="center-table">
-        <el-table-column prop="title" label="剧名" min-width="160">
+      <el-table :data="recentTasks" size="default" stripe class="center-table">
+        <el-table-column prop="title" label="标题" min-width="180">
           <template #default="{ row }">
-            <el-link type="primary" @click="$router.push(`/dramas/${row.id}`)">{{ row.title }}</el-link>
+            <el-link type="primary" @click="$router.push(`/novel-direct?id=${row.id}`)">{{ row.title }}</el-link>
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="130">
+        <el-table-column label="状态" width="150">
           <template #default="{ row }">
-            <el-tag :type="PROJECT_STATUS_TAG[row.status]" size="small">
-              {{ PROJECT_STATUS_LABELS[row.status] || row.status }}
+            <el-tag :type="statusType(row.status)" size="small" :effect="isRunning(row.status) ? 'dark' : 'light'">
+              {{ isRunning(row.status) ? '⟳ ' : '' }}{{ statusTextOf(row.status) }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="episodeCount" label="集数" width="70" />
-        <el-table-column prop="creditsConsumed" label="消耗积分" width="100" />
+        <el-table-column prop="checkOverall" label="自校验" width="90" />
+        <el-table-column prop="summary" label="摘要" min-width="220" show-overflow-tooltip />
         <el-table-column label="创建时间" width="170">
-          <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
+          <template #default="{ row }">{{ fmtTime(row.createdAt) }}</template>
         </el-table-column>
-        <!-- 成片下载：只给真出了成片的项目，按集选。没成片就不摆按钮 -->
-        <el-table-column label="成片" width="140">
+        <el-table-column label="操作" width="160" align="center">
           <template #default="{ row }">
-            <el-dropdown v-if="filmsOf(row).length" @command="(eid) => downloadFilm(row, eid)">
-              <el-button size="small" type="primary" plain>
-                下载成片<el-icon><ArrowDown /></el-icon>
-              </el-button>
-              <template #dropdown>
-                <el-dropdown-menu>
-                  <el-dropdown-item v-for="ep in filmsOf(row)" :key="ep.id" :command="ep.id">
-                    第 {{ ep.episodeNo }} 集
-                  </el-dropdown-item>
-                </el-dropdown-menu>
-              </template>
-            </el-dropdown>
-            <span v-else class="muted">—</span>
+            <el-button size="small" text type="primary" @click="$router.push(`/novel-direct?id=${row.id}`)">查看流程</el-button>
+            <el-button size="small" text type="success" @click="$router.push(`/novel-assets?id=${row.id}`)">资产明细</el-button>
           </template>
         </el-table-column>
-        <template #empty><div class="empty-note">还没有项目，去「剧目管理」创建一个吧</div></template>
+        <template #empty><div class="empty-note">还没有任务，点右上角「去创作」新建一个吧</div></template>
       </el-table>
     </el-card>
 
-    <!-- 套餐与配额 / 最近动态：次要信息，下沉到剧集下方 -->
+    <!-- 套餐与配额 / 最近动态：次要信息 -->
     <el-row :gutter="16" class="card-gap">
-      <!-- 套餐与配额 -->
       <el-col :span="10">
         <el-card shadow="never" class="fill-card">
           <template #header>
@@ -135,7 +119,6 @@
         </el-card>
       </el-col>
 
-      <!-- 通知预览 -->
       <el-col :span="14">
         <el-card shadow="never" class="fill-card">
           <template #header>
@@ -167,53 +150,58 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue'
-import { Refresh, Plus, Film, CircleCheck, Loading, Coin, ArrowDown, MagicStick } from '@element-plus/icons-vue'
+import { Refresh, Plus, Reading, CircleCheck, Loading, CircleClose, MagicStick } from '@element-plus/icons-vue'
 import { workspaceApi } from '@/api/workspace'
-import { dramaApi, exportApi } from '@/api/drama'
 import { marketApi } from '@/api/market'
-import { downloadWithAuth, safeFileName } from '@/utils/download'
+import { novelDirectApi } from '@/api/novelDirect'
 import { useUserStore } from '@/stores/user'
 import PageHeader from '@/components/PageHeader.vue'
-import { PROJECT_STATUS_LABELS, PROJECT_STATUS_TAG, ROLES } from '@/utils/constants'
+import { ROLES } from '@/utils/constants'
 import { formatTime, relativeTime } from '@/utils/format'
+import { isRunning, statusTextOf, statusType, fmtTime } from '@/utils/novelDirectStatus'
 
 const userStore = useUserStore()
 const loading = ref(false)
-const overview = ref(null)
-const projects = ref([])
+const overview = ref(null)   // 只取 quota（套餐配额）
 const activity = ref([])
-/** projectId → 该剧真出了成片的分集。目录里没有的项目不摆下载按钮。 */
-const filmMap = ref({})
+/** 小说直通任务（一次性拉前 100 条，前端聚合统计 + 取最近几条）。 */
+const tasks = ref([])
 /** 链路条的原料：市场雷达 / 自有 ROI / 自有观察明细。全部可缺省（接口挂了就降级显示）。 */
 const pulse = ref({ radar: null, roi: null })
 const ownObservations = ref([])
 
+// ------------------------------------------------------------------ 任务统计
+
+/** 小说直通任务统计（总数 / 进行中 / 成片完成 / 失败）。 */
+const taskStats = computed(() => {
+  const total = tasks.value.length
+  const running = tasks.value.filter((t) => isRunning(t.status)).length
+  const done = tasks.value.filter((t) => t.status === 'PRODUCTION_DONE').length
+  const failed = tasks.value.filter((t) => ['FAILED', 'PRODUCTION_FAILED'].includes(t.status)).length
+  return { total, running, done, failed }
+})
+
 const statCards = computed(() => {
-  const st = overview.value?.stats || {}
+  const st = taskStats.value
   return [
-    { label: '项目总数', value: st.totalProjects ?? 0, icon: Film, color: '#409eff' },
-    { label: '生产中', value: st.running ?? 0, icon: Loading, color: '#e6a23c' },
-    { label: '已完成', value: st.completed ?? 0, icon: CircleCheck, color: '#67c23a' },
-    { label: '累计消耗积分', value: st.creditsConsumed ?? 0, icon: Coin, color: '#f56c6c' },
+    { label: '任务总数', value: st.total, icon: Reading, color: '#409eff' },
+    { label: '进行中', value: st.running, icon: Loading, color: '#e6a23c' },
+    { label: '成片完成', value: st.done, icon: CircleCheck, color: '#67c23a' },
+    { label: '失败', value: st.failed, icon: CircleClose, color: '#f56c6c' },
   ]
 })
+
+/** 最近任务：工作台只摆前 5 条，全量去「历史任务」页。 */
+const recentTasks = computed(() => tasks.value.slice(0, 5))
 
 // ------------------------------------------------------------------ 生产链路
 
 /**
- * 链路三段的状态摘要。
- *
- * ★ 2026-10-11 封存死模块入口：原 ③分发发布(/distributions) 整卡移除——生产库
- * distribution_record 0 行、3/4 平台是 mock 假发布（见 AI工厂梳理报告）；
- * 原 ④数据反馈 改指 /market——ROI 的录入与查看入口都在「市场看盘·自有发行观察」，
- * 数据本身是活的，死的只是 /analytics 聚合页。
- *
- * 每段都必须给出**拿不到数据时的诚实说法**（"暂无数据"/"暂无观察"），
- * 而不是显示 0 —— 0 是"确实是 0"，和"没采到/没录过"是两件事，
- * 后者显示成 0 会让用户以为市场真的没剧在榜。
+ * 链路三段的状态摘要（调研 → 创作 → 反馈）。
+ * 每段都必须给出**拿不到数据时的诚实说法**（"暂无数据"/"暂无观察"），而不是显示 0。
  */
 const chainStages = computed(() => {
-  const st = overview.value?.stats || {}
+  const st = taskStats.value
   const fresh = pulse.value.radar?.freshness
   const topGenre = (pulse.value.radar?.topGenres || [])[0]
   const roi = pulse.value.roi
@@ -231,9 +219,9 @@ const chainStages = computed(() => {
       key: 'create',
       step: '②',
       name: '创作生产',
-      to: '/dramas',
+      to: '/novel-direct',
       value: st.running ? `${st.running} 个在跑` : '当前无生产',
-      detail: `共 ${st.totalProjects ?? 0} 个项目 · 已完成 ${st.completed ?? 0}`,
+      detail: `共 ${st.total} 个任务 · 成片完成 ${st.done}`,
     },
     {
       key: 'feedback',
@@ -250,9 +238,6 @@ const chainStages = computed(() => {
 
 /**
  * 按题材聚合自有发行的平均 ROI（只算有 ROI 的样本）。
- *
- * 后端 /market/own 只给逐条的 roi，不给题材维度 —— 但这正是闭环要用的那张表：
- * "我拍过哪类题材最赚"。聚合放在前端是因为样本量就是"人手工录入的几十条"级别。
  */
 const genreRoi = computed(() => {
   const map = {}
@@ -270,16 +255,11 @@ const genreRoi = computed(() => {
 })
 
 /**
- * 闭环建议。
- *
- * 有自有 ROI → 按 ROI 推荐；没有 → 退回行业榜单，并**明说依据是行业热度**。
- * 不会把"行业榜在榜最多"包装成"你拍这个最赚"——那是两件事。
+ * 闭环建议：有自有 ROI 按 ROI 推荐；没有退回行业榜单，并明说依据是行业热度。
  */
 const chainAdvice = computed(() => {
   const best = genreRoi.value[0]
   if (best) {
-    // 演示数据算出来的 ROI 必须当场说明：否则"建议选题"会被当成真实经营结论，
-    // 而这个建议恰恰是要拿去花钱拍戏的。
     const caveat = pulse.value.roi?.isMock ? `（含 ${pulse.value.roi.demoSamples} 条演示数据，仅示意）` : ''
     return `建议下一轮选题：${best.genre}（自有发行平均 ROI ${best.roi.toFixed(2)}，${best.n} 条样本）${caveat}`
   }
@@ -293,33 +273,21 @@ const chainAdvice = computed(() => {
 async function load() {
   loading.value = true
   try {
-    const [ov, ps, ac] = await Promise.all([
+    const [ov, ac, nd] = await Promise.all([
       workspaceApi.overview().catch(() => null),
-      workspaceApi.projects().catch(() => []),
       workspaceApi.activity().catch(() => []),
+      novelDirectApi.list(1, 100).catch(() => ({ items: [], total: 0 })),
     ])
     overview.value = ov
-    projects.value = (ov?.projects || ps || []).slice(0, 5)
     activity.value = Array.isArray(ac) ? ac : ac?.items || []
+    tasks.value = nd.items || []
   } finally {
     loading.value = false
   }
-  // 成片列表单独拉，不占首屏渲染——它是"想下才关心"的次要信息，
-  // 失败也不该把整个工作台拖成错误态。
-  loadFilms(projects.value)
-  // 链路条同理：横跨市场与自有观察两个域，任何一个域抖动都不该让整个工作台报错
+  // 链路条横跨市场与自有观察两个域，任一域抖动都不该让整个工作台报错
   loadChain()
 }
 
-// ------------------------------------------------------------------ 生产链路数据
-
-/**
- * 链路条的原料来自三个接口，每个都独立 catch。
- *
- * 关键取舍：**不进 load() 的 Promise.all**。链路条是"想了解全貌才关心"的概况，
- * 为它一个接口失败就让整页 loading 转圈、甚至整页空白，代价太大。
- * 拿不到的那一段会自己降级成"暂无数据"，其余照常显示。
- */
 async function loadChain() {
   const [radar, roi, own] = await Promise.all([
     marketApi.radar().catch(() => null),
@@ -328,37 +296,6 @@ async function loadChain() {
   ])
   pulse.value = { radar, roi }
   ownObservations.value = Array.isArray(own) ? own : own?.items || []
-}
-
-// ------------------------------------------------------------------ 成片下载
-
-function filmsOf(row) {
-  return filmMap.value[row.id] || []
-}
-
-/** 只为列表里已完成的项目补查分集（列表只显示 5 条，不值得全量拉）。 */
-async function loadFilms(list) {
-  const targets = list.filter((p) => p.status === 'COMPLETED')
-  if (!targets.length) {
-    filmMap.value = {}
-    return
-  }
-  const pairs = await Promise.all(
-    targets.map(async (p) => {
-      const eps = await dramaApi.episodes(p.id).catch(() => [])
-      const films = (Array.isArray(eps) ? eps : eps?.items || []).filter((e) => e.filmUri)
-      return [p.id, films]
-    }),
-  )
-  filmMap.value = Object.fromEntries(pairs)
-}
-
-async function downloadFilm(row, eid) {
-  const ep = filmsOf(row).find((e) => e.id === eid)
-  await downloadWithAuth(
-    exportApi.filmUrl(row.id, eid),
-    safeFileName(`${row.title}-第${ep?.episodeNo ?? ''}集.mp4`),
-  )
 }
 
 onMounted(async () => {
@@ -412,13 +349,13 @@ onMounted(async () => {
   height: 100%;
 }
 
-/* ---- 生产链路：与统计卡片同属概览层 ---- */
+/* ---- 生产链路 ---- */
 .chain-card :deep(.el-card__header) {
   padding: 12px 20px;
 }
 .chain-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
 }
 .chain-item {
@@ -449,7 +386,6 @@ onMounted(async () => {
   line-height: 1.5;
   color: #909399;
 }
-/* 闭环建议：视觉上与前四格分开，强调它是"结论"而非"状态" */
 .chain-advice {
   display: flex;
   align-items: center;
@@ -460,14 +396,8 @@ onMounted(async () => {
   font-size: 13px;
   color: var(--el-color-primary);
 }
-@media (max-width: 900px) {
-  .chain-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
 
-/* ---- 剧集主体：置顶强调 ---- */
-/* 顶部主色描边 + 淡主色表头，让它成为页面视觉重心 */
+/* ---- 任务主体 ---- */
 .feature-card {
   border-top: 3px solid var(--el-color-primary);
 }
@@ -476,7 +406,6 @@ onMounted(async () => {
   background: var(--el-color-primary-light-9);
   border-bottom: 1px solid var(--el-color-primary-light-7);
 }
-/* 三列栅格：左右各占 1fr，标题落在中间列 => 真居中，"全部"靠右不干扰 */
 .feature-header {
   display: grid;
   grid-template-columns: 1fr auto 1fr;
@@ -494,7 +423,6 @@ onMounted(async () => {
   grid-column: 3;
   justify-self: end;
 }
-/* 满宽但内容居中：表头与单元格统一居中 */
 .center-table :deep(.el-table__cell) {
   text-align: center;
 }

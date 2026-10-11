@@ -79,6 +79,17 @@ public class NovelDirectProject {
     @Column(length = 40)
     private String providerId;
 
+    /**
+     * 任务归属用户（2026-10-11 越权修复）。
+     *
+     * <p>可空（历史任务在建列时无归属）：{@code null} 表示"无主"，按 fail-closed
+     * 处理——只有 ADMIN 能访问（ADMIN 直通），普通角色一律 403。新任务在
+     * {@code create()} 写入当前用户 id。与 {@link com.drama.server.service.DramaService#requireOwned}
+     * 的 {@code ownerId} 语义对齐（见那里对"列表过滤了、详情没过滤=没过滤"的教训）。
+     */
+    @Column(length = 36)
+    private String ownerId;
+
     /** 适配摘要（人话）。 */
     @Column(length = 500)
     private String summary;

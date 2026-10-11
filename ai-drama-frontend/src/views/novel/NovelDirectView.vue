@@ -1,6 +1,10 @@
 <template>
   <div class="page">
-    <PageHeader title="小说直通" subtitle="① AI 写小说 → ② 生成编剧与分镜 → ③ 出素材 → ④ 出片，全程自动拉起/释放本地算力" />
+    <PageHeader title="小说直通" subtitle="① AI 写小说 → ② 生成编剧与分镜 → ③ 出素材 → ④ 出片，全程自动拉起/释放本地算力">
+      <template #actions>
+        <el-button :icon="TrendCharts" @click="router.push('/self-learning')">自学习看板</el-button>
+      </template>
+    </PageHeader>
 
     <el-tabs v-model="activeTab" class="nd-tabs">
       <!-- ══════════ 页签一：AI 生成小说 ══════════ -->
@@ -95,14 +99,13 @@
 
       <!-- ══════════ 页签二：生成编剧 ══════════ -->
       <el-tab-pane label="生成编剧" name="adapt">
-        <!-- 步骤条：6 步，当前阶段高亮 -->
+        <!-- 步骤条：5 步，当前阶段高亮 -->
         <el-steps :active="currentStep" finish-status="success" align-center class="mb step-bar">
           <el-step title="① 输入" description="粘贴小说" />
           <el-step title="② 编剧" description="事件图谱" />
           <el-step title="③ 分镜" description="自校验" />
           <el-step title="④ 素材" description="角色卡/场景图" />
           <el-step title="⑤ 出片" description="ComfyUI" />
-          <el-step title="⑥ 资产" description="产出明细" />
         </el-steps>
 
         <!-- 阶段卡片（折叠联动步骤条） -->
@@ -146,7 +149,8 @@
           </el-table>
           <div class="actions" v-if="detail.status === 'SCREENPLAY_DONE'">
             <el-button type="primary" :loading="confirming" @click="onConfirmScreenplay">确认编剧，开始分镜拆分</el-button>
-            <span class="hint">确认后进入分镜环节；不满意可修改小说后重新生成编剧</span>
+            <el-button plain :loading="rerunning === 'screenplay'" @click="onRerun('screenplay', '编剧')">不满意，重新编剧</el-button>
+            <span class="hint">重新编剧会废弃事件图谱及后续全部分镜/素材/成片</span>
           </div>
         </el-collapse-item>
         </el-collapse>
@@ -203,11 +207,11 @@
             <el-button v-if="detail.checkOverall === 'PASS'" type="success" :loading="confirming" @click="onConfirm">
               确认无误，进入下游制作
             </el-button>
-            <template v-else>
-              <el-button type="warning" disabled>自校验未通过，确认已被拦截</el-button>
-              <el-button type="primary" :loading="confirming" @click="onRetryStoryboard" plain>重新生成分镜</el-button>
-              <span class="hint">会重新调用 LLM 拆分并再次自校验；已有产物会被覆盖</span>
-            </template>
+            <el-button v-else type="warning" disabled>自校验未通过，确认已被拦截</el-button>
+            <el-button plain :loading="rerunning === 'storyboard'" @click="onRerun('storyboard', '分镜')">
+              {{ detail.checkOverall === 'PASS' ? '不满意，重新生成分镜' : '重新生成分镜（门禁未过）' }}
+            </el-button>
+            <span class="hint">重新调用 LLM 拆分并再次自校验；已有分镜会被覆盖</span>
           </div>
           <el-alert v-if="detail.status === 'CONFIRMED' && confirmResult" type="success" :closable="false"
             :title="'分镜已落盘：' + confirmResult.projectDir" class="mb8" />
@@ -276,7 +280,12 @@
               <el-button v-if="detail.assets?.overall === 'PASS'" type="success" :loading="producing" @click="onProduce">
                 确认素材，代填配置直接出片
               </el-button>
-              <el-button v-else type="warning" disabled>素材自校验未过（有缺图），请重试生成</el-button>
+              <el-button v-else type="warning" :loading="rerunning === 'assets'" @click="onRerun('assets', '素材')">
+                素材自校验未过，重新生成
+              </el-button>
+              <el-button v-if="detail.assets?.overall === 'PASS'" plain :loading="rerunning === 'assets'" @click="onRerun('assets', '素材')">
+                不满意，整批重新生成素材
+              </el-button>
             </div>
           </template>
         </el-collapse-item>
@@ -295,101 +304,57 @@
           <el-alert v-if="detail.status === 'PRODUCTION_RUNNING'" type="success" :closable="false"
             :title="'分镜成片生产中：profile 已代填 ' + (detail.profilePath || '') + '，台账见 ' + runWatch" class="mb8" />
           <el-alert v-if="detail.status === 'PRODUCTION_DONE'" type="success" :closable="false"
-            title="成片已完成！可在下方「产出资产明细」查看全部产出（单镜视频/成片/验收单）" class="mb8" />
+            title="成片已完成！可在「资产明细」页查看全部产出（单镜视频/成片/验收单）" class="mb8" />
           <el-alert v-if="detail.status === 'PRODUCTION_FAILED' && detail.errorMsg" type="error" :closable="false" :title="detail.errorMsg" class="mb8" />
+          <!-- 验收分类决策面板（半自动闭环：机器分两档，人勾选重出/豁免） -->
+          <div v-if="detail.status === 'PRODUCTION_FAILED'" class="accept-panel mb8">
+            <el-button type="primary" :loading="classifying" @click="onAcceptClassify">验收分类</el-button>
+            <span class="hint ml8">机器分析验收单，区分「需重出 / 可豁免 / 已通过」镜头，你只勾选拍板</span>
+
+            <template v-if="classifyResult">
+              <div class="mt8">
+                <el-tag size="small" type="danger">需重出 {{ bShots.length }}</el-tag>
+                <el-tag size="small" type="warning" class="ml8">已豁免 {{ cShots.length }}</el-tag>
+                <el-tag size="small" type="success" class="ml8">通过 {{ passShots.length }}</el-tag>
+                <el-tag size="small" type="info" class="ml8">无台词 {{ skipShots.length }}</el-tag>
+                <span v-if="bShots.length" class="hint ml8">重出估算 ≈ {{ bShots.length * (classifyResult.regenMinPerShot || 38) }} 分钟 GPU</span>
+              </div>
+
+              <el-table v-if="bShots.length" :data="bShots" size="small" border class="mt8" @selection-change="onSelectionChange">
+                <el-table-column type="selection" width="40" />
+                <el-table-column prop="shot" label="镜号" width="80" />
+                <el-table-column prop="text_verdict" label="台词门" width="80" />
+                <el-table-column prop="similarity" label="相似度" width="80" />
+                <el-table-column prop="lip_verdict" label="口型门" width="80" />
+                <el-table-column prop="offset_frames" label="offset" width="80" />
+                <el-table-column prop="face_rate" label="脸帧" width="80" />
+                <el-table-column prop="reason" label="判定原因" min-width="220" show-overflow-tooltip />
+                <el-table-column label="操作" width="80" align="center">
+                  <template #default="{ row }">
+                    <el-button size="small" text type="warning" :loading="waiving === row.shot" @click="onWaiveShot(row.shot)">豁免</el-button>
+                  </template>
+                </el-table-column>
+              </el-table>
+
+              <div v-if="bShots.length" class="actions mt8">
+                <el-button type="danger" :loading="regening" :disabled="!selectedRegen.length" @click="onRegenShots">
+                  重出勾选的 {{ selectedRegen.length }} 镜
+                </el-button>
+                <span class="hint">只重出勾选镜头，其余不动；重出后自动重走验收链</span>
+              </div>
+
+              <div v-if="cShots.length" class="mt8">
+                <span class="hint">已豁免：{{ cShots.map((s) => s.shot).join('、') }}（留痕喂门槛校准）</span>
+              </div>
+            </template>
+          </div>
+          <div class="actions" v-if="['PRODUCTION_DONE', 'PRODUCTION_FAILED'].includes(detail.status)">
+            <el-button plain :loading="rerunning === 'produce'" @click="onRerun('produce', '出片')">不满意，重新出片</el-button>
+            <span class="hint">重新跑 prodline 全链（doctor + run），覆盖旧成片</span>
+          </div>
         </el-collapse-item>
         </el-collapse>
 
-        <!-- ══════════ 项目存档区（与在跑流程分开） ══════════ -->
-        <el-divider content-position="left"><b>项目存档</b><span class="hint ml8">过程数据全透明，有明细可查</span></el-divider>
-
-        <!-- 产出资产明细（过程数据透明） -->
-        <el-card v-if="detail && detail.projectDir" shadow="never" class="mb">
-          <template #header>
-            <b>产出资产明细</b>
-            <el-tag size="small" type="info" class="ml8">{{ artifacts.totalCount || 0 }} 项 / {{ fmtSize(artifacts.totalSize || 0) }}</el-tag>
-            <span class="hint ml8">扫描项目目录全部产出（含 ComfyUI 单镜视频、验收单、分镜、角色卡等），过程数据全透明</span>
-            <el-button size="small" text type="primary" style="float:right;" :loading="artifactsLoading" @click="rescanArtifacts">重扫盘</el-button>
-          </template>
-          <el-collapse v-model="artifactOpen">
-            <el-collapse-item v-for="g in artifactGroups" :key="g.key" :name="g.key">
-              <template #title>
-                <b>{{ g.label }}</b>
-                <el-tag size="small" class="ml8">{{ g.items.length }}</el-tag>
-                <span v-if="g.items.length === 0" class="hint ml8">暂无</span>
-              </template>
-              <el-row :gutter="10">
-                <el-col v-for="a in g.items" :key="a.path" :xs="24" :sm="12" :md="8" :lg="6" class="mb8">
-                  <el-card shadow="hover" body-style="padding:6px" class="artifact-card" @click="onPreviewArtifact(a)">
-                    <!-- 图片：缩略 -->
-                    <el-image v-if="a.kind === 'image'" :src="rawUrl(a.path)" fit="cover"
-                      style="width:100%;height:120px" :preview-src-list="[rawUrl(a.path)]" preview-teleported
-                      @click.stop />
-                    <!-- 视频：内嵌缩略 -->
-                    <video v-else-if="a.kind === 'video'" :src="rawUrl(a.path)"
-                      style="width:100%;height:120px;object-fit:cover" preload="metadata" controls @click.stop />
-                    <!-- 音频：内嵌控件 -->
-                    <div v-else-if="a.kind === 'audio'" class="audio-thumb">
-                      <el-icon size="32"><Headset /></el-icon>
-                      <audio :src="rawUrl(a.path)" controls style="width:100%" @click.stop />
-                    </div>
-                    <!-- JSON/MD/文本：图标 + 行数提示 -->
-                    <div v-else class="text-thumb">
-                      <el-icon size="32"><Document /></el-icon>
-                      <span class="hint">{{ a.kind }}</span>
-                    </div>
-                    <div class="artifact-meta">
-                      <span class="artifact-name" :title="a.name">{{ a.name }}</span>
-                      <span class="artifact-size">{{ fmtSize(a.size) }}</span>
-                    </div>
-                    <div v-if="a.shot" class="artifact-meta">
-                      <el-tag size="small" type="primary">{{ a.shot }}</el-tag>
-                      <span class="hint ml8">{{ a.mtime }}</span>
-                    </div>
-                  </el-card>
-                </el-col>
-              </el-row>
-            </el-collapse-item>
-          </el-collapse>
-        </el-card>
-
-        <!-- 历史任务 -->
-        <el-card shadow="never">
-          <template #header>
-            <b>历史任务</b>
-            <span class="hint ml8">按创建时间倒序，最新在最前；带 ⟳ 的是正在跑的任务</span>
-            <el-button size="small" text type="primary" style="float:right;" @click="loadHistory">刷新</el-button>
-          </template>
-          <el-table :data="history" size="small" @row-click="openHistory">
-            <el-table-column prop="id" label="#" width="60" />
-            <el-table-column prop="title" label="标题" min-width="140" />
-            <el-table-column prop="status" label="状态" width="160">
-              <template #default="{ row }">
-                <el-tag size="small" :type="statusType(row.status)" :effect="isRunning(row.status) ? 'dark' : 'light'">
-                  {{ isRunning(row.status) ? '⟳ ' : '' }}{{ statusTextOf(row.status) }}
-                </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column prop="checkOverall" label="自校验" width="90" />
-            <el-table-column prop="summary" label="摘要" min-width="200" show-overflow-tooltip />
-            <el-table-column prop="createdAt" label="创建时间" width="170">
-              <template #default="{ row }">{{ fmtTime(row.createdAt) }}</template>
-            </el-table-column>
-            <el-table-column label="操作" width="80" align="center">
-              <template #default="{ row }">
-                <el-button size="small" text type="danger" @click.stop="onDeleteHistory(row)">删除</el-button>
-              </template>
-            </el-table-column>
-            <template #empty>
-              <span class="hint">暂无历史任务</span>
-            </template>
-          </el-table>
-          <el-pagination v-if="historyTotal > 0" class="mt8" background
-            layout="total, sizes, prev, pager, next, jumper" :total="historyTotal"
-            :page-sizes="[10, 20, 50, 100]" :page-size="historyPage.size"
-            v-model:current-page="historyPage.page" @current-change="loadHistory"
-            @size-change="onHistorySizeChange" />
-        </el-card>
       </el-tab-pane>
     </el-tabs>
 
@@ -423,24 +388,20 @@
       </template>
     </el-dialog>
 
-    <!-- 产出资产文件内容预览（JSON/MD/TXT） -->
-    <el-dialog v-model="previewVisible" :title="previewArtifact?.name" width="820px" top="5vh" destroy-on-close>
-      <div class="hint mb8">
-        {{ previewArtifact?.rel }} · {{ fmtSize(previewArtifact?.size || 0) }} · {{ previewArtifact?.mtime }}
-      </div>
-      <div v-loading="previewLoading" class="preview-content">{{ previewContent }}</div>
-    </el-dialog>
   </div>
 </template>
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { novelDirectApi } from '@/api/novelDirect'
 import PageHeader from '@/components/PageHeader.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Document, Headset } from '@element-plus/icons-vue'
+import { statusTextOf } from '@/utils/novelDirectStatus'
+import { TrendCharts } from '@element-plus/icons-vue'
 
 const activeTab = ref('gen')
+const router = useRouter()
 
 // ── 编剧 Tab 状态（原有逻辑）────────────────────────────────
 const title = ref('')
@@ -450,50 +411,10 @@ const confirming = ref(false)
 const task = ref(null)
 const detail = ref(null)
 const confirmResult = ref(null)
-const history = ref([])
-const historyTotal = ref(0)
-const historyPage = ref({ page: 1, size: 20 })
 const page = ref(1)
 const pageSize = 8
 let timer = null
-
-// ── 状态中文文案 ────────────────────────────────────────────
-// 后端存的是枚举名，列表里统一转中文；带 ⟳ 前缀的是「进行中」。
-const STATUS_TEXT = {
-  PENDING: '排队中',
-  SCREENPLAY_RUNNING: 'AI 编剧中',
-  SCREENPLAY_DONE: '编剧已就绪，待确认',
-  STORYBOARD_RUNNING: 'AI 分镜拆分中',
-  RUNNING: 'AI 编剧与分镜拆分中',
-  CHECKING: '自校验中',
-  DONE: '待确认',
-  CONFIRMED: '已确认',
-  ASSETS_RUNNING: '素材生成中',
-  ASSETS_DONE: '素材待验收',
-  COMFY_BOOTING: '成片模块启动中',
-  PRODUCTION_RUNNING: '成片生产中',
-  PRODUCTION_DONE: '成片已完成',
-  FAILED: '失败',
-  PRODUCTION_FAILED: '成片失败',
-}
-// 进行中：删除会打断后台线程，列表要标出来、删除要二次确认
-const RUNNING_STATUS = new Set([
-  'PENDING', 'SCREENPLAY_RUNNING', 'STORYBOARD_RUNNING', 'RUNNING',
-  'CHECKING', 'ASSETS_RUNNING', 'COMFY_BOOTING', 'PRODUCTION_RUNNING',
-])
-const isRunning = (s) => RUNNING_STATUS.has(s)
-const statusTextOf = (s) => STATUS_TEXT[s] || s || '—'
-/** 后端给的是 Instant（UTC 带 T/Z），转本地时间；空值显示 — */
-const fmtTime = (v) => {
-  if (!v || v === 'null') return '—'
-  const d = new Date(v)
-  return isNaN(d.getTime()) ? String(v).slice(0, 19) : d.toLocaleString('zh-CN', { hour12: false })
-}
-const statusType = (s) =>
-  isRunning(s) ? 'warning'
-    : (s === 'FAILED' || s === 'PRODUCTION_FAILED') ? 'danger'
-      : (s === 'CONFIRMED' || s === 'PRODUCTION_DONE') ? 'success'
-        : 'info'
+const route = useRoute()
 
 const statusText = computed(() => statusTextOf(task.value?.status) === '—' ? '' : statusTextOf(task.value?.status))
 
@@ -680,8 +601,6 @@ async function onCreate() {
     task.value = { id, status: 'PENDING' }
     detail.value = null
     confirmResult.value = null
-    // 新任务排在最前，回第 1 页并刷新，免得列表里看不到刚建的
-    await loadHistory(1)
     await poll(id)
   } finally {
     creating.value = false
@@ -696,7 +615,8 @@ async function poll(id) {
       detail.value = d
       task.value = d
       page.value = 1
-      if (!['PENDING', 'SCREENPLAY_RUNNING', 'STORYBOARD_RUNNING', 'CHECKING', 'ASSETS_RUNNING', 'COMFY_BOOTING'].includes(d.status)) {
+      // 进行中状态持续轮询；PRODUCTION_RUNNING 也要轮（出片跑完要收到 PRODUCTION_DONE/FAILED）
+      if (!['PENDING', 'SCREENPLAY_RUNNING', 'STORYBOARD_RUNNING', 'CHECKING', 'ASSETS_RUNNING', 'COMFY_BOOTING', 'PRODUCTION_RUNNING'].includes(d.status)) {
         stopTimer()
       }
     } catch (e) {
@@ -714,7 +634,6 @@ async function onConfirm() {
   try {
     confirmResult.value = await novelDirectApi.confirm(task.value.id)
     ElMessage.success('分镜已确认落盘，可进入素材生成')
-    await loadHistory()
     const d = await novelDirectApi.detail(task.value.id)
     detail.value = d; task.value = d
   } finally {
@@ -725,6 +644,24 @@ async function onConfirm() {
 const asseting = ref(false)
 const producing = ref(false)
 const refreshing = ref(false)
+/** 当前正在重跑的节点（screenplay/storyboard/assets/produce），给对应按钮加 loading。 */
+const rerunning = ref('')
+
+/** 从指定节点重新执行（回退该节点及下游）。后端只允许非运行中的终态回退。 */
+async function onRerun(stage, label) {
+  const id = task.value?.id || detail.value?.id
+  if (!id) return
+  rerunning.value = stage
+  try {
+    await novelDirectApi.rerun(id, stage)
+    ElMessage.success('已从「' + label + '」节点重新执行')
+    poll(id)
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.message || e.message || '重跑失败')
+  } finally {
+    rerunning.value = ''
+  }
+}
 
 async function manualRefresh() {
   refreshing.value = true
@@ -771,6 +708,90 @@ async function onProduce() {
   }
 }
 
+// ── 出片验收分类决策面板（半自动闭环：机器分两档，人勾选重出/豁免）──────────────
+const classifying = ref(false)
+const classifyResult = ref(null)   // { available, classify:{tiers:{B,C,pass,skip}}, regenMinPerShot }
+const regening = ref(false)
+const selectedRegen = ref([])      // 勾选要重出的镜号
+const waiving = ref('')            // 正在豁免的镜号
+
+const tiers = computed(() => classifyResult.value?.classify?.tiers || {})
+const bShots = computed(() => tiers.value.B || [])
+const cShots = computed(() => tiers.value.C || [])
+const passShots = computed(() => tiers.value.pass || [])
+const skipShots = computed(() => tiers.value.skip || [])
+
+async function onAcceptClassify() {
+  const id = task.value?.id || detail.value?.id
+  if (!id) return
+  classifying.value = true
+  try {
+    const r = await novelDirectApi.acceptClassify(id)
+    classifyResult.value = r
+    selectedRegen.value = []
+    if (!r.available) ElMessage.warning(r.note || '无验收单，无法分类')
+    else ElMessage.success('验收分类完成（重出 ' + bShots.value.length + ' 镜）')
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.message || e.message || '验收分类失败')
+  } finally {
+    classifying.value = false
+  }
+}
+
+function onSelectionChange(rows) {
+  selectedRegen.value = rows.map((r) => r.shot)
+}
+
+async function onRegenShots() {
+  const id = task.value?.id || detail.value?.id
+  if (!id) return
+  if (!selectedRegen.value.length) { ElMessage.warning('请先勾选要重出的镜头'); return }
+  regening.value = true
+  try {
+    // 镜号可能是 "1" 或 "zd-08"，提取数字给后端 gen.only
+    const shots = selectedRegen.value
+      .map((s) => parseInt(String(s).replace(/\D/g, ''), 10))
+      .filter((n) => !isNaN(n))
+    await novelDirectApi.regenShots(id, shots)
+    ElMessage.success('已提交单镜重出（' + shots.length + ' 镜），重走验收链')
+    classifyResult.value = null
+    poll(id)
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.message || e.message || '单镜重出失败')
+  } finally {
+    regening.value = false
+  }
+}
+
+async function onWaiveShot(shot) {
+  const id = task.value?.id || detail.value?.id
+  if (!id) return
+  let reason = '人工判定可接受'
+  try {
+    const r = await ElMessageBox.prompt('为什么豁免这镜？（留痕喂门槛校准）', '豁免镜头 ' + shot, {
+      confirmButtonText: '确认豁免', cancelButtonText: '取消', inputValue: reason,
+    })
+    reason = r.value || reason
+  } catch {
+    return // 用户取消
+  }
+  waiving.value = shot
+  try {
+    await novelDirectApi.waiveShot(id, shot, reason)
+    ElMessage.success('已豁免 ' + shot + '（留痕）')
+    const t = classifyResult.value?.classify?.tiers
+    if (t) {
+      t.B = (t.B || []).filter((e) => e.shot !== shot)
+      if (!t.C) t.C = []
+      t.C.push({ shot, waived: true })
+    }
+  } catch (e) {
+    ElMessage.error(e?.response?.data?.message || e.message || '豁免失败')
+  } finally {
+    waiving.value = ''
+  }
+}
+
 const uploadingFile = ref('')
 const regeneratingFile = ref('')
 const assetPromptEdits = ref({})
@@ -808,67 +829,6 @@ async function onRegenerateAsset(asset) {
   }
 }
 
-async function openHistory(row) {
-  const d = await novelDirectApi.detail(row.id)
-  detail.value = d
-  task.value = d
-  confirmResult.value = null
-}
-
-/** 取历史任务列表（可传页码；不传则用当前页）。 */
-async function loadHistory(p) {
-  if (typeof p === 'number') historyPage.value.page = p
-  try {
-    const r = await novelDirectApi.list(historyPage.value.page, historyPage.value.size)
-    history.value = r.items || []
-    historyTotal.value = r.total || 0
-    // 页码越界（比如删光了最后一页）自动退回最后一页
-    if (history.value.length === 0 && historyPage.value.page > 1) {
-      historyPage.value.page = Math.max(1, Math.ceil(historyTotal.value / historyPage.value.size) || 1)
-      const r2 = await novelDirectApi.list(historyPage.value.page, historyPage.value.size)
-      history.value = r2.items || []
-    }
-  } catch (e) {
-    ElMessage.error(e?.response?.data?.message || e.message || '历史任务加载失败')
-  }
-}
-
-function onHistorySizeChange(size) {
-  historyPage.value.size = size
-  historyPage.value.page = 1
-  loadHistory()
-}
-
-/** 删除一条历史任务。进行中的要二次确认并带 force=true；磁盘目录一律保留。 */
-async function onDeleteHistory(row) {
-  const running = isRunning(row.status)
-  const name = row.title || ('#' + row.id)
-  try {
-    await ElMessageBox.confirm(
-      running
-        ? `《${name}》正在「${statusTextOf(row.status)}」，删除会打断后台执行。确定强制删除？`
-        : `确定删除《${name}》？只删除这条记录，已落盘的素材/成片目录会保留。`,
-      running ? '强制删除' : '删除确认',
-      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消', confirmButtonClass: 'el-button--danger' },
-    )
-  } catch {
-    return // 用户取消
-  }
-  try {
-    const r = await novelDirectApi.remove(row.id, running)
-    ElMessage.success('已删除任务 #' + row.id + (r?.projectDir ? `（磁盘目录保留：${r.projectDir}）` : ''))
-    // 若删掉的正是当前打开的任务，顺手清空详情，避免残留一个已不存在的 id
-    if (detail.value?.id === row.id) {
-      detail.value = null
-      task.value = null
-      confirmResult.value = null
-    }
-    await loadHistory()
-  } catch (e) {
-    ElMessage.error(e?.response?.data?.message || e.message || '删除失败')
-  }
-}
-
 function shotRowClass({ row }) {
   const ev = row.events || []
   return ev.length === 0 ? 'shot-no-events' : ''
@@ -877,145 +837,35 @@ function shotRowClass({ row }) {
 watch(() => detail.value?.assets, () => syncAssetPrompts(), { deep: true })
 
 // ── 页签二状态：步骤推导 + 折叠联动 ────────────────────────
-/** 根据 detail.status 推导当前在第几步（0=输入 1=编剧 2=分镜 3=素材 4=出片 5=资产）。 */
+/** 根据 detail.status 推导当前在第几步（0=输入 1=编剧 2=分镜 3=素材 4=出片）。 */
 const currentStep = computed(() => {
   const s = detail.value?.status || task.value?.status
   if (!s || s === 'PENDING') return 0
   if (['SCREENPLAY_RUNNING', 'SCREENPLAY_DONE'].includes(s)) return 1
   if (['STORYBOARD_RUNNING', 'CHECKING', 'DONE'].includes(s)) return 2
   if (['CONFIRMED', 'ASSETS_RUNNING', 'ASSETS_DONE', 'FAILED'].includes(s)) return 3
-  if (['COMFY_BOOTING', 'PRODUCTION_RUNNING', 'PRODUCTION_FAILED'].includes(s)) return 4
-  if (s === 'PRODUCTION_DONE') return 5
+  if (['COMFY_BOOTING', 'PRODUCTION_RUNNING', 'PRODUCTION_FAILED', 'PRODUCTION_DONE'].includes(s)) return 4
   return 0
 })
 /** 折叠面板展开项：默认展开当前步骤（+1 因为 el-collapse-item 的 name 从 1 开始）。 */
 const stepOpen = ref([])
 watch(currentStep, (v) => { stepOpen.value = [v + 1] }, { immediate: true })
 
-// ── 产出资产明细（过程数据透明）──────────────────────────
-const artifacts = ref({ totalCount: 0, totalSize: 0, groups: {} })
-const artifactsLoading = ref(false)
-/** 默认展开有内容的组；空组默认收起 */
-const artifactOpen = ref([])
-const previewArtifact = ref(null)  // 当前正在预览的 JSON/MD/文本文件
-const previewVisible = ref(false)
-const previewContent = ref('')
-const previewLoading = ref(false)
-
-const GROUP_ORDER = ['storyboard', 'events', 'chars', 'scenes', 'shots', 'edl', 'config', 'delivery', 'accept', 'qc']
-const GROUP_LABELS = {
-  storyboard: '分镜（含多版本）', events: '事件图谱', chars: '角色定妆图', scenes: '场景图',
-  shots: '单镜视频/音频/首帧', edl: 'EDL/剪辑单', config: '流程配置',
-  delivery: '交付产物（成片/字幕/验收单）', accept: '口型验收临时', qc: '分镜语言门禁',
-}
-
-const artifactGroups = computed(() => {
-  const g = artifacts.value.groups || {}
-  return GROUP_ORDER.filter(k => g[k]).map(k => ({ key: k, label: GROUP_LABELS[k] || k, items: (g[k].items || []) }))
-})
-
-async function loadArtifacts() {
-  const id = detail.value?.id || task.value?.id
-  if (!id) return
-  artifactsLoading.value = true
-  try {
-    // 先 GET 查表（快）；表空则后端自动扫盘落库一次
-    let r = await novelDirectApi.artifacts(id)
-    artifacts.value = r
-    // 默认展开有内容的组
-    const opens = []
-    for (const k of GROUP_ORDER) {
-      const grp = (r.groups || {})[k]
-      if (grp && grp.items && grp.items.length > 0) opens.push(k)
+/** 从「历史任务·查看流程」跳进来时，按 URL ?id= 载入指定任务（否则空白新建）。 */
+function initFromRoute() {
+  const qid = route.query.id ? Number(route.query.id) : null
+  if (!qid) return
+  novelDirectApi.detail(qid).then((d) => {
+    detail.value = d
+    task.value = d
+    page.value = 1
+    if (['PENDING', 'SCREENPLAY_RUNNING', 'STORYBOARD_RUNNING', 'CHECKING', 'ASSETS_RUNNING', 'COMFY_BOOTING', 'PRODUCTION_RUNNING'].includes(d.status)) {
+      poll(qid)
     }
-    artifactOpen.value = opens
-  } catch (e) {
-    ElMessage.error(e?.response?.data?.message || e.message || '产出资产加载失败')
-  } finally {
-    artifactsLoading.value = false
-  }
+  }).catch(() => {})
 }
 
-/** "刷新"按钮：重扫盘 + upsert 落库（补新文件、更新 size/mtime）。 */
-async function rescanArtifacts() {
-  const id = detail.value?.id || task.value?.id
-  if (!id) return
-  artifactsLoading.value = true
-  try {
-    const r = await novelDirectApi.scanArtifacts(id)
-    artifacts.value = r
-    const opens = []
-    for (const k of GROUP_ORDER) {
-      const grp = (r.groups || {})[k]
-      if (grp && grp.items && grp.items.length > 0) opens.push(k)
-    }
-    artifactOpen.value = opens
-    ElMessage.success('已重扫盘并落库（' + (r.totalCount || 0) + ' 项）')
-  } catch (e) {
-    ElMessage.error(e?.response?.data?.message || e.message || '重扫失败')
-  } finally {
-    artifactsLoading.value = false
-  }
-}
-
-/** 给后端 /file-raw 的 URL（带白名单 + 跨域 escape）。 */
-function rawUrl(path) {
-  return '/api/novel-direct/file-raw?path=' + encodeURIComponent(path)
-}
-
-/** 字节转可读大小。 */
-function fmtSize(bytes) {
-  if (!bytes) return '0 B'
-  const u = ['B', 'KB', 'MB', 'GB']
-  let i = 0, s = bytes
-  while (s >= 1024 && i < u.length - 1) { s /= 1024; i++ }
-  return s.toFixed(i === 0 ? 0 : 1) + ' ' + u[i]
-}
-
-/** 点击 JSON/MD/文本：弹窗显示内容。图片/视频/音频：默认行为（el-image preview / video controls）。 */
-async function onPreviewArtifact(a) {
-  if (['image', 'video', 'audio'].includes(a.kind)) return  // 已有原生预览，不弹窗
-  if (a.size > 2_000_000) {
-    ElMessage.warning('文件过大（' + fmtSize(a.size) + '），请在文件管理器中查看')
-    return
-  }
-  previewArtifact.value = a
-  previewVisible.value = true
-  previewContent.value = ''
-  previewLoading.value = true
-  try {
-    const r = await fetch(rawUrl(a.path))
-    previewContent.value = await r.text()
-  } catch (e) {
-    previewContent.value = '读取失败：' + e.message
-  } finally {
-    previewLoading.value = false
-  }
-}
-
-watch(() => detail.value?.id, () => {
-  // 切换任务时清空产出明细，避免显示上一个项目的资产
-  artifacts.value = { totalCount: 0, totalSize: 0, groups: {} }
-  if (detail.value?.id && detail.value.projectDir) loadArtifacts()
-})
-
-/** 自校验未通过时：从 SCREENPLAY_DONE 重新跑分镜（保留已确认的编剧产物）。 */
-async function onRetryStoryboard() {
-  if (!task.value?.id) return
-  confirming.value = true
-  try {
-    // 先重置状态回到 SCREENPLAY_DONE，再用 screenplayConfirm 触发重跑
-    await novelDirectApi.screenplayConfirm(task.value.id)
-    ElMessage.success('已重新提交分镜拆分，请等待自校验')
-    poll(task.value.id)
-  } catch (e) {
-    ElMessage.error(e?.response?.data?.message || e.message || '重试失败')
-  } finally {
-    confirming.value = false
-  }
-}
-
-onMounted(() => { loadHistory(); loadLibrary() })
+onMounted(() => { loadLibrary(); initFromRoute() })
 onBeforeUnmount(() => stopTimer())
 </script>
 
@@ -1036,14 +886,22 @@ onBeforeUnmount(() => stopTimer())
 .mt8 { margin-top: 8px; }
 :deep(.shot-no-events) { background-color: var(--el-color-danger-light-9) !important; }
 
-/* 产出资产明细 */
-.artifact-card { cursor: pointer; }
-.artifact-card :deep(.el-card__body) { padding: 6px; }
+/* 产出资产明细（精选展示） */
+.asset-section { margin-bottom: 20px; }
+.asset-section-title { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 14px; }
 .artifact-meta { display: flex; justify-content: space-between; align-items: center; margin-top: 4px; font-size: 12px; }
 .artifact-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 70%; }
 .artifact-size { color: var(--el-text-color-secondary); flex-shrink: 0; }
-.audio-thumb, .text-thumb { height: 120px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; }
-.preview-content { white-space: pre-wrap; word-break: break-word; line-height: 1.6; max-height: 65vh; overflow: auto; font-family: 'Consolas', 'Microsoft YaHei', monospace; font-size: 13px; }
+.prompt-box {
+  margin-top: 4px; font-size: 12px; color: var(--el-text-color-secondary);
+  line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+  word-break: break-all;
+}
+.json-view {
+  white-space: pre-wrap; word-break: break-word; line-height: 1.6; max-height: 50vh; overflow: auto;
+  font-family: 'Consolas', 'Microsoft YaHei', monospace; font-size: 13px;
+  background: var(--el-fill-color-light); border-radius: 4px; padding: 10px; margin: 0;
+}
 
 /* 步骤条 + 阶段折叠 */
 .step-bar { padding: 12px 0 0; }

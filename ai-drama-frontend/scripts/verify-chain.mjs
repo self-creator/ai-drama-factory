@@ -1,5 +1,5 @@
 /**
- * 门禁：生产链路改造的两条硬约束。
+ * 门禁：生产链路改造的硬约束。
  *
  *   1. 侧边栏分组顺序 == 链路顺序（静态）
  *   2. 链路条不得把"没数据"显示成 0 / undefined（动态 + 降级）
@@ -9,7 +9,7 @@
  * 只改 group 字符串、不挪节点位置，菜单会静默地渲染成一团乱序，
  * 没有任何报错、构建也照样通过。
  *
- * 为什么需要第 2 条：链路四段的数字全部来自别的域。显示 `0 部在榜`
+ * 为什么需要第 2 条：链路三段的数字全部来自别的域。显示 `0 部在榜`
  * 和 `暂无数据` 是两件完全不同的事——前者是"市场真的没有剧"，
  * 后者是"我们没采到"。把后者显示成 0 就是在编数据。
  *
@@ -32,7 +32,7 @@ const hdr = (m) => console.log(`\n\x1b[1m${m}\x1b[0m`)
 const clean = (s) => !/undefined|NaN|\bnull\b/.test(String(s))
 
 // ------------------------------------------------- 1. 菜单顺序（静态）
-hdr('1. 侧边栏分组顺序 == 生产链路顺序')
+hdr('1. 侧边栏分组顺序 == 用户真实使用路径')
 
 const router = readFileSync(join(SRC, 'router', 'index.js'), 'utf8')
 // 与 MainLayout.menuGroups 用同一套过滤规则：hidden / 无 title / 无 group 一律不产生菜单项
@@ -48,7 +48,7 @@ for (const [, , , meta] of blocks) {
 }
 
 const order = [...groups.keys()]
-const wantOrder = ['① 调研', '② 创作', '③ 发布', '④ 反馈', '配置与管理']
+const wantOrder = ['① 调研', '② 创作', '③ 反馈', '配置与管理']
 if (JSON.stringify(order) === JSON.stringify(wantOrder)) {
   ok(`分组顺序正确：${order.join(' → ')}`)
 } else {
@@ -57,10 +57,9 @@ if (JSON.stringify(order) === JSON.stringify(wantOrder)) {
 
 const wantItems = {
   '① 调研': ['市场看盘'],
-  '② 创作': ['我的工作台', '剧目管理'],
-  '③ 发布': ['分发管理', '矩阵账号'],
-  '④ 反馈': ['数据分析', '站内通知'],
-  '配置与管理': ['模型选型', '订阅与计费', '团队协作', '管理后台'],
+  '② 创作': ['我的工作台', '生成编剧', '历史任务', '资产明细'],
+  '③ 反馈': ['站内通知', '自学习看板'],
+  '配置与管理': ['模型选型', '订阅与计费', '管理后台'],
 }
 for (const [g, items] of Object.entries(wantItems)) {
   const got = groups.get(g) || []
@@ -71,11 +70,11 @@ for (const [g, items] of Object.entries(wantItems)) {
   }
 }
 
-// 「调研」必须排在「创作」前面 —— 这是本次改造的核心诉求，也是最容易被改回去的一点
+// 「调研」必须排在「创作」前面 —— 这是链路的核心诉求，也是最容易被改回去的一点
 const iResearch = order.indexOf('① 调研')
 const iCreate = order.indexOf('② 创作')
 if (iResearch >= 0 && iCreate >= 0 && iResearch < iCreate) {
-  ok('调研排在创作之前（改造前是「数据」组排在「生产」组之后，与心智相反）')
+  ok('调研排在创作之前（一条龙的心智：先看外面火什么，再据此生产）')
 } else {
   bad('调研没有排在创作之前 —— 一条龙的心智又断了')
 }
@@ -84,13 +83,10 @@ if (iResearch >= 0 && iCreate >= 0 && iResearch < iCreate) {
 hdr('2. 链路条取不到数据时不许显示 0（复刻 chainStages 的降级规则）')
 
 /** 与 WorkspaceView.chainStages 同源的映射，故意抽出来单独测。 */
-function renderChain({ radar, roi, distStats }) {
-  const st = { totalProjects: 35, running: 0, completed: 28 }
+function renderChain({ radar, roi }) {
+  const st = { total: 12, running: 0, done: 3 }
   const fresh = radar?.freshness
   const topGenre = (radar?.topGenres || [])[0]
-  const byStatus = distStats?.byStatus || {}
-  const scheduled = byStatus.SCHEDULED ?? 0
-  const failed = byStatus.FAILED ?? 0
   return [
     {
       key: 'research',
@@ -100,12 +96,7 @@ function renderChain({ radar, roi, distStats }) {
     {
       key: 'create',
       value: st.running ? `${st.running} 个在跑` : '当前无生产',
-      detail: `共 ${st.totalProjects} 个项目 · 已完成 ${st.completed}`,
-    },
-    {
-      key: 'publish',
-      value: `已发布 ${byStatus.PUBLISHED ?? 0} 条`,
-      detail: failed ? `待发布 ${scheduled} 条 · 失败 ${failed} 条` : `待发布 ${scheduled} 条`,
+      detail: `共 ${st.total} 个任务 · 成片完成 ${st.done}`,
     },
     {
       key: 'feedback',
@@ -115,11 +106,11 @@ function renderChain({ radar, roi, distStats }) {
   ]
 }
 
-// ① 全挂：四个接口都没回来
-const deadAll = renderChain({ radar: null, roi: null, distStats: null })
+// ① 全挂：两个接口都没回来
+const deadAll = renderChain({ radar: null, roi: null })
 const deadStr = deadAll.flatMap((s) => [s.value, s.detail])
 if (deadStr.every(clean)) {
-  ok(`接口全挂时四段文案依然干净：${deadAll.map((s) => s.value).join(' / ')}`)
+  ok(`接口全挂时三段文案依然干净：${deadAll.map((s) => s.value).join(' / ')}`)
 } else {
   bad(`出现 undefined/NaN：${deadStr.filter((s) => !clean(s)).join(' | ')}`)
 }
@@ -140,7 +131,6 @@ if (feedbackDead.value === '暂无观察') {
 const noCost = renderChain({
   radar: { freshness: { itemCount: 36 }, topGenres: [{ genre: '萌宝', titles: 6 }] },
   roi: { hasData: true, samples: 3, withCost: 0, roi: null },
-  distStats: { byStatus: { PUBLISHED: 4, SCHEDULED: 1, FAILED: 0 } },
 })
 if (noCost.find((s) => s.key === 'feedback').value === '暂无观察') {
   ok('有样本但全无成本（roi=null）→ 仍显示「暂无观察」')
@@ -152,20 +142,13 @@ if (noCost.find((s) => s.key === 'feedback').value === '暂无观察') {
 const good = renderChain({
   radar: { freshness: { itemCount: 36 }, topGenres: [{ genre: '萌宝', titles: 6 }] },
   roi: { hasData: true, samples: 12, roi: 1.8042 },
-  distStats: { byStatus: { PUBLISHED: 4, SCHEDULED: 1, FAILED: 3 } },
 })
 const gRes = good.find((s) => s.key === 'research')
-const gPub = good.find((s) => s.key === 'publish')
 const gFb = good.find((s) => s.key === 'feedback')
 if (gRes.value === '36 部在榜' && gRes.detail.includes('萌宝')) {
   ok(`有数据时正常透传：${gRes.value} / ${gRes.detail}`)
 } else {
   bad(`有数据却没正常显示：${gRes.value} / ${gRes.detail}`)
-}
-if (gPub.value === '已发布 4 条' && gPub.detail.includes('失败 3 条')) {
-  ok(`发布段含失败提示：${gPub.value} / ${gPub.detail}`)
-} else {
-  bad(`发布段文案不对：${gPub.value} / ${gPub.detail}`)
 }
 if (gFb.value === '平均 ROI 1.80') {
   ok(`ROI 已四舍五入到两位：${gFb.value}`)
@@ -197,16 +180,15 @@ if (!token) {
       .then((r) => r.json())
       .catch(() => null)
 
-  const [radar, roi, distStats, own] = await Promise.all([
+  const [radar, roi, own] = await Promise.all([
     get('/api/market/radar'),
     get('/api/market/own/roi'),
-    get('/api/distributions/stats'),
     get('/api/market/own'),
   ])
-  const real = renderChain({ radar, roi, distStats })
+  const real = renderChain({ radar, roi })
   const realStr = real.flatMap((s) => [s.value, s.detail])
   if (realStr.every(clean)) {
-    ok(`真实数据四段文案干净：${real.map((s) => `${s.value}`).join(' / ')}`)
+    ok(`真实数据三段文案干净：${real.map((s) => `${s.value}`).join(' / ')}`)
   } else {
     bad(`真实数据出现 undefined/NaN：${realStr.filter((s) => !clean(s)).join(' | ')}`)
   }
@@ -239,9 +221,9 @@ if (!token) {
   }
 
   // 市场接口一旦失败，链路条必须整段降级而不是抛错整页空白
-  const degraded = renderChain({ radar: null, roi, distStats })
+  const degraded = renderChain({ radar: null, roi })
   if (degraded[0].value === '暂无数据') {
-    ok('真实环境下单独打掉市场雷达 → 该段降级为「暂无数据」，其余三段不受影响')
+    ok('真实环境下单独打掉市场雷达 → 该段降级为「暂无数据」，其余两段不受影响')
   } else {
     bad('市场雷达挂掉后没有降级')
   }

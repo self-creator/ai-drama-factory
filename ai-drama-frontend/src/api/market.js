@@ -27,17 +27,3 @@ export const marketApi = {
   ownRoi: () => http.get('/market/own/roi'),
   ownRemove: (id) => http.delete(`/market/own/${id}`),
 }
-
-export const analyticsApi = {
-  /** 剧目指标总览 */
-  overview: (id) => http.get(`/analytics/projects/${id}/overview`),
-  /** 趋势（后端参数名为 days，默认 30） */
-  trend: (id, days) => http.get(`/analytics/projects/${id}/trend`, { params: { days } }),
-  /** 逐场流失点（可选按集过滤） */
-  dropoff: (id, episodeNo) =>
-    http.get(`/analytics/projects/${id}/dropoff`, { params: { episodeNo } }),
-  /** 平台拆分 */
-  platforms: (id) => http.get(`/analytics/projects/${id}/platforms`),
-  /** 全局概览 */
-  global: () => http.get('/analytics/global'),
-}

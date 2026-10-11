@@ -11,17 +11,6 @@ export const workspaceApi = {
   updateSettings: (body) => http.put('/workspace/settings', body),
 }
 
-export const teamApi = {
-  /** 我的团队（可能为 null） */
-  mine: () => http.get('/teams/mine'),
-  /** 建团 */
-  create: (body) => http.post('/teams', body),
-  /** 成员 */
-  members: (id) => http.get(`/teams/${id}/members`),
-  /** 用邀请码加入 */
-  join: (inviteCode) => http.post('/teams/join', { inviteCode }),
-}
-
 export const notificationApi = {
   /** 列表 */
   list: () => http.get('/notifications'),

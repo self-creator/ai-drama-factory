@@ -515,7 +515,7 @@ import { ref, reactive, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh, Download } from '@element-plus/icons-vue'
 import { marketApi } from '@/api/market'
-import { dramaApi } from '@/api/drama'
+import { novelDirectApi } from '@/api/novelDirect'
 import PageHeader from '@/components/PageHeader.vue'
 import { centsToYuan } from '@/utils/format'
 import { marketPlatformLabel, marketSourceLabel, isSeedSource } from '@/utils/constants'
@@ -613,8 +613,18 @@ const loadSources = () => marketApi.sources().then((d) => (sources.value = d)).c
 const loadRadar = () => marketApi.radar().then((d) => (radar.value = d)).catch(() => (radar.value = null))
 const loadGenres = () =>
   marketApi.genres().then((d) => (genresData.value = d?.genres || [])).catch(() => {})
+/**
+ * 所属剧目下拉：已从老 PF4J 剧集（dramaApi.list，用户已弃、下拉恒空）切到
+ * novel-direct 任务。id 统一转字符串，与后端 MarketOwnObservation.projectId 对齐。
+ */
 const loadProjects = () =>
-  dramaApi.list().then((d) => (projects.value = Array.isArray(d) ? d : d?.items || [])).catch(() => {})
+  novelDirectApi
+    .list(1, 100)
+    .then((d) => {
+      const items = d?.items || []
+      projects.value = items.map((p) => ({ id: String(p.id), title: p.title, status: p.status }))
+    })
+    .catch(() => {})
 const loadOwn = () =>
   marketApi.ownList().then((d) => (ownList.value = Array.isArray(d) ? d : d?.items || [])).catch(() => {})
 const loadRoi = () => marketApi.ownRoi().then((d) => (roi.value = d || { hasData: false })).catch(() => {})

@@ -76,9 +76,7 @@
       <!-- 内容 -->
       <el-main class="main">
         <router-view v-slot="{ Component }">
-          <keep-alive :include="[]">
-            <component :is="Component" />
-          </keep-alive>
+          <component :is="Component" />
         </router-view>
       </el-main>
     </el-container>
@@ -115,11 +113,7 @@ const menuGroups = computed(() => {
   return groups
 })
 
-const activeMenu = computed(() => {
-  // 详情页高亮列表菜单
-  if (route.name === 'drama-detail') return '/dramas'
-  return route.path
-})
+const activeMenu = computed(() => route.path)
 
 const roleLabel = computed(() => ROLES[userStore.role] || '未登录')
 

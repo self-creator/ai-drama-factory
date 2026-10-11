@@ -6,8 +6,10 @@ import com.drama.plugin.api.dto.StageRequest;
 import com.drama.plugin.api.dto.StageResult;
 import com.drama.plugin.api.util.Json;
 import com.drama.server.kernel.DramaKernel;
+import com.drama.server.model.entity.AppUser;
 import com.drama.server.model.entity.NovelDirectProject;
 import com.drama.server.repo.NovelDirectRepo;
+import com.drama.server.security.CurrentUser;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -22,9 +24,11 @@ import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -83,6 +87,7 @@ public class NovelDirectService {
         NovelDirectProject p = new NovelDirectProject();
         p.setTitle(title == null || title.isBlank() ? deriveTitle(novelText) : title.trim());
         p.setNovelText(novelText);
+        p.setOwnerId(CurrentUser.requireId());
         p.setReviewMode("platform".equalsIgnoreCase(reviewMode == null ? "" : reviewMode.trim())
                 ? NovelAdapter.REVIEW_MODE_PLATFORM : NovelAdapter.REVIEW_MODE_UNRESTRICTED);
         p = repo.save(p);
@@ -153,7 +158,7 @@ public class NovelDirectService {
 
     /** 用户确认编剧（第二道确认门的前置）：触发分镜拆分；DONE 但自校验失败时允许重跑分镜。 */
     public Map<String, Object> screenplayConfirm(Long id) {
-        NovelDirectProject p = must(id);
+        NovelDirectProject p = requireOwned(id);
         if (p.getStatus() != NovelDirectProject.Status.SCREENPLAY_DONE
                 && p.getStatus() != NovelDirectProject.Status.DONE) {
             throw new IllegalStateException("编剧未完成或已确认（status=" + p.getStatus() + "）");
@@ -165,6 +170,447 @@ public class NovelDirectService {
         repo.save(p);
         worker.submit(() -> runStoryboard(id));
         return Map.of("id", id, "status", "STORYBOARD_RUNNING");
+    }
+
+    /**
+     * 从指定节点重新执行（回退该节点及其全部下游产物）。stage ∈ screenplay|storyboard|assets|produce。
+     *
+     * <p>对应前端四个「重新执行」按钮：对某节点产出不满意、或门禁拦下时，从该节点重出。
+     * 规则：<b>只允许在非运行中的终态回退</b>（运行中先等它跑完，不打断后台线程）；
+     * 回退即废弃下游——重跑编剧清掉全部下游，重跑素材覆盖旧角色卡/场景图，重跑出片覆盖旧成片。
+     */
+    public Map<String, Object> rerun(Long id, String stage) {
+        NovelDirectProject p = requireOwned(id);
+        if (stage == null || stage.isBlank()) {
+            throw new IllegalArgumentException("stage 不能为空（screenplay|storyboard|assets|produce）");
+        }
+        switch (stage.trim().toLowerCase()) {
+            case "screenplay" -> {
+                Set<NovelDirectProject.Status> allowed = EnumSet.of(
+                        NovelDirectProject.Status.SCREENPLAY_DONE, NovelDirectProject.Status.DONE,
+                        NovelDirectProject.Status.CONFIRMED, NovelDirectProject.Status.ASSETS_DONE,
+                        NovelDirectProject.Status.PRODUCTION_DONE, NovelDirectProject.Status.PRODUCTION_FAILED,
+                        NovelDirectProject.Status.FAILED);
+                if (!allowed.contains(p.getStatus())) {
+                    throw new IllegalStateException("当前状态（" + p.getStatus() + "）不可重跑编剧，请等当前步骤完成");
+                }
+                // 废弃编剧及全部下游产物（小说正文/标题保留，重新出事件图谱）
+                p.setEventsJson(null);
+                p.setStoryboardJson(null);
+                p.setCheckJson(null);
+                p.setCheckOverall(null);
+                p.setAssetJson(null);
+                p.setProjectDir(null);
+                p.setProfilePath(null);
+                p.setRunId(null);
+                p.setRunDir(null);
+                p.setSummary(null);
+                p.setErrorMsg(null);
+                repo.save(p);
+                worker.submit(() -> runScreenplay(id));
+                return Map.of("id", id, "status", "SCREENPLAY_RUNNING");
+            }
+            case "storyboard" -> {
+                // 复用第二道确认门的前置逻辑：SCREENPLAY_DONE（编剧已确认）或 DONE（自校验失败/不满意）均可重跑分镜
+                return screenplayConfirm(id);
+            }
+            case "assets" -> {
+                Set<NovelDirectProject.Status> allowed = EnumSet.of(
+                        NovelDirectProject.Status.CONFIRMED, NovelDirectProject.Status.ASSETS_DONE,
+                        NovelDirectProject.Status.FAILED);
+                if (!allowed.contains(p.getStatus())) {
+                    throw new IllegalStateException("当前状态（" + p.getStatus() + "）不可重跑素材");
+                }
+                p.setAssetJson(null);
+                p.setErrorMsg(null);
+                repo.save(p);
+                worker.submit(() -> runAssets(id));
+                return Map.of("id", id, "status", "ASSETS_RUNNING");
+            }
+            case "produce" -> {
+                Set<NovelDirectProject.Status> allowed = EnumSet.of(
+                        NovelDirectProject.Status.ASSETS_DONE, NovelDirectProject.Status.PRODUCTION_DONE,
+                        NovelDirectProject.Status.PRODUCTION_FAILED);
+                if (!allowed.contains(p.getStatus())) {
+                    throw new IllegalStateException("当前状态（" + p.getStatus() + "）不可重跑出片");
+                }
+                // 回退到素材已确认态，复用 produce 完整链路（ComfyUI 探活/代填 profile/doctor/run）
+                p.setStatus(NovelDirectProject.Status.ASSETS_DONE);
+                p.setErrorMsg(null);
+                repo.save(p);
+                return produce(id);
+            }
+            default -> throw new IllegalArgumentException("未知节点：" + stage + "（可选 screenplay|storyboard|assets|produce）");
+        }
+    }
+
+    /** 出片验收失败后：调 accept_loop classify 出两档分类（B 重出 / C 豁免），供前端决策面板勾选。 */
+    public Map<String, Object> acceptClassify(Long id) {
+        NovelDirectProject p = requireOwned(id);
+        String profilePath = p.getProfilePath();
+        if (profilePath == null || profilePath.isBlank()) {
+            throw new IllegalStateException("尚未生成出片配置，无法分类（可能未到出片环节）");
+        }
+        Map<String, Object> profile;
+        try {
+            profile = Json.readObject(Files.readString(Path.of(profilePath), StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            throw new IllegalStateException("出片配置读取失败：" + e.getMessage());
+        }
+        Map<String, Object> paths = (Map<String, Object>) profile.get("paths");
+        Path accept = Path.of(String.valueOf(paths.get("acceptJson")));
+        if (!Files.isRegularFile(accept)) {
+            return Map.of("available", false, "note", "未找到验收单（可能未到验收阶段即失败），无法分类");
+        }
+        String python = String.valueOf(paths.getOrDefault("python", "D:/soft/ComfyUI/venv/Scripts/python.exe"));
+        Path acceptLoop = dramaExtScript(paths, "accept_loop.py");
+        Path out = accept.getParent().resolve("验收分类.json");
+        List<String> cmd = new ArrayList<>(List.of(python, acceptLoop.toString(),
+                "classify", "--accept", accept.toString(), "--out", out.toString()));
+        try {
+            int code = runPython(cmd, 120);
+            if (code != 0) throw new IllegalStateException("accept_loop classify 失败（exit=" + code + "）");
+            Map<String, Object> cls = Json.readObject(Files.readString(out, StandardCharsets.UTF_8));
+            Map<String, Object> r = new LinkedHashMap<>();
+            r.put("available", true);
+            r.put("classify", cls);
+            r.put("classifyFile", out.toString());
+            r.put("regenMinPerShot", 38);
+            return r;
+        } catch (IllegalStateException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("验收分类失败：" + e.getMessage());
+        }
+    }
+
+    /** 单镜重出：注入 gen.only + 换 seed，run --fromStage gen 只重出失败镜并重走下游验收链。 */
+    public Map<String, Object> regenShots(Long id, List<Integer> shots) {
+        NovelDirectProject p = requireOwned(id);
+        if (p.getStatus() != NovelDirectProject.Status.PRODUCTION_FAILED
+                && p.getStatus() != NovelDirectProject.Status.PRODUCTION_DONE) {
+            throw new IllegalStateException("当前状态（" + p.getStatus() + "）不可单镜重出，仅出片失败/完成后可重出");
+        }
+        if (shots == null || shots.isEmpty()) {
+            throw new IllegalArgumentException("shots 不能为空（逗号分隔镜号）");
+        }
+        String profilePath = p.getProfilePath();
+        if (profilePath == null || profilePath.isBlank()) {
+            throw new IllegalStateException("尚未生成出片配置，无法重出");
+        }
+        try {
+            Path pf = Path.of(profilePath);
+            Map<String, Object> profile = Json.readObject(Files.readString(pf, StandardCharsets.UTF_8));
+            Map<String, Object> flow = (Map<String, Object>) profile.get("flow");
+            Map<String, Object> flowArgs = (Map<String, Object>) flow.get("args");
+            Map<String, Object> gen = (Map<String, Object>) flowArgs.get("gen");
+            if (gen == null) { gen = new LinkedHashMap<>(); flowArgs.put("gen", gen); }
+            gen.put("only", new ArrayList<>(shots));
+            gen.put("skipExisting", false);
+            gen.put("seedBase", System.currentTimeMillis() % 100000000L);
+            Files.writeString(pf, Json.write(profile), StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            throw new IllegalStateException("重出配置注入失败：" + e.getMessage());
+        }
+        // 后台单镜重出：--fromStage gen 跳过已 PASS 的前置门禁，从 gen 起重跑下游验收链
+        String pf = profilePath;
+        prodlineWorkers.submit(() -> {
+            int code;
+            try {
+                code = runCmd(0, "run", "--profile", pf, "--fromStage", "gen");
+            } catch (Exception e) {
+                log.error("[novel-direct] 单镜重出 run 异常 id={}", id, e);
+                code = -1;
+            }
+            NovelDirectProject q = repo.findById(id).orElse(null);
+            if (q != null) {
+                q.setStatus(code == 0 ? NovelDirectProject.Status.PRODUCTION_DONE
+                        : NovelDirectProject.Status.PRODUCTION_FAILED);
+                if (code != 0) q.setErrorMsg("单镜重出失败（exit=" + code + "），可再次重出或豁免");
+                repo.save(q);
+            }
+        });
+        p.setStatus(NovelDirectProject.Status.PRODUCTION_RUNNING);
+        p.setErrorMsg(null);
+        repo.save(p);
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("id", id);
+        r.put("status", "PRODUCTION_RUNNING");
+        r.put("regenShots", shots);
+        return r;
+    }
+
+    /** 豁免留痕：调 accept_loop waive 追加 _flips.jsonl（喂门槛校准）。 */
+    public Map<String, Object> waiveShot(Long id, String shot, String reason) {
+        NovelDirectProject p = requireOwned(id);
+        if (shot == null || shot.isBlank()) throw new IllegalArgumentException("shot 不能为空");
+        String profilePath = p.getProfilePath();
+        if (profilePath == null || profilePath.isBlank()) {
+            throw new IllegalStateException("尚未生成出片配置，无法豁免");
+        }
+        Map<String, Object> profile;
+        try {
+            profile = Json.readObject(Files.readString(Path.of(profilePath), StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            throw new IllegalStateException("出片配置读取失败：" + e.getMessage());
+        }
+        Map<String, Object> paths = (Map<String, Object>) profile.get("paths");
+        Path accept = Path.of(String.valueOf(paths.get("acceptJson")));
+        Path clsFile = accept.getParent().resolve("验收分类.json");
+        if (!Files.isRegularFile(clsFile)) {
+            throw new IllegalStateException("分类文件不存在，请先执行验收分类");
+        }
+        String python = String.valueOf(paths.getOrDefault("python", "D:/soft/ComfyUI/venv/Scripts/python.exe"));
+        Path acceptLoop = dramaExtScript(paths, "accept_loop.py");
+        Path flips = accept.getParent().resolve("_flips.jsonl");
+        List<String> cmd = new ArrayList<>(List.of(python, acceptLoop.toString(),
+                "waive", "--class", clsFile.toString(), "--shot", shot, "--verdict", "waive",
+                "--reason", reason == null || reason.isBlank() ? "人工豁免" : reason, "--flips", flips.toString()));
+        try {
+            int code = runPython(cmd, 60);
+            if (code != 0) throw new IllegalStateException("accept_loop waive 失败（exit=" + code + "）");
+            return Map.of("id", id, "shot", shot, "waived", true, "flips", flips.toString());
+        } catch (IllegalStateException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("豁免留痕失败：" + e.getMessage());
+        }
+    }
+
+    /**
+     * 自学习看板（2026-10-11）：门槛指标 + 升级候选 + 「两周 0 误伤」升硬门禁提示。
+     *
+     * <p>直接读文件算指标（与 accept_dashboard.py / evolve.py 同口径，但不依赖 python 环境）：
+     * <ul>
+     *   <li>gen 一次通过率 / 人判翻转率 / 门禁误报率 / regen 判真率 ← projectsRoot 下
+     *       {@code **分镜验收单.json} + {@code **_flips.jsonl}；</li>
+     *   <li>digest 签名 Top + 升[规律]候选 + 草稿待过目 ← {@code knowledge/directing/_inbox}；</li>
+     *   <li>hardGate 提示 ← 近 14 天翻转留痕中 reason 含「误报」的 waive 数 = 0 且样本 &gt; 0。</li>
+     * </ul>
+     *
+     * <p>纯读盘、零副作用；任何单个文件读坏都降级跳过，不阻断看板。
+     */
+    public Map<String, Object> selfLearning() {
+        CurrentUser.require();
+        Map<String, Object> out = new LinkedHashMap<>();
+        try {
+            Path root = Path.of(projectsRoot).toAbsolutePath().normalize();
+            List<Path> acceptSheets = new ArrayList<>();
+            List<Path> flipsFiles = new ArrayList<>();
+            if (Files.isDirectory(root)) {
+                try (java.util.stream.Stream<Path> stream = Files.walk(root)) {
+                    for (Path f : stream.filter(Files::isRegularFile).toList()) {
+                        String name = f.getFileName().toString();
+                        if ("分镜验收单.json".equals(name)) acceptSheets.add(f);
+                        else if ("_flips.jsonl".equals(name)) flipsFiles.add(f);
+                    }
+                }
+            }
+
+            // ── 验收单：pass / fail / skip ──
+            long nShots = 0, nPass = 0, nFail = 0, nSkip = 0;
+            List<Map<String, Object>> sheets = new ArrayList<>();
+            for (Path sp : acceptSheets) {
+                try {
+                    Map<String, Object> d = Json.readObject(Files.readString(sp, StandardCharsets.UTF_8));
+                    long pass = 0, fail = 0, skip = 0;
+                    for (Object o : (List<?>) d.getOrDefault("shots", List.of())) {
+                        if (!(o instanceof Map<?, ?> sm)) continue;
+                        String v = acceptVerdictOf(sm);
+                        if ("fail".equals(v)) fail++;
+                        else if ("skip".equals(v)) skip++;
+                        else pass++;
+                    }
+                    nShots += pass + fail + skip; nPass += pass; nFail += fail; nSkip += skip;
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    row.put("project", sp.getParent() != null && sp.getParent().getParent() != null
+                            ? sp.getParent().getParent().getFileName().toString() : "?");
+                    row.put("shots", pass + fail + skip);
+                    row.put("pass", pass);
+                    row.put("fail", fail);
+                    row.put("skip", skip);
+                    sheets.add(row);
+                } catch (Exception ignore) {
+                    // 单个验收单读坏不阻断整个看板
+                }
+            }
+
+            // ── 翻转留痕（_flips.jsonl）──
+            long nWaive = 0, nFlipPass = 0, nRegen = 0, nFp = 0, recentFlips = 0, recentFp = 0;
+            LocalDateTime twoWeeksAgo = LocalDateTime.now().minusDays(14);
+            for (Path fp : flipsFiles) {
+                try {
+                    for (String line : Files.readString(fp, StandardCharsets.UTF_8).split("\\R")) {
+                        line = line.trim();
+                        if (line.isEmpty()) continue;
+                        try {
+                            Map<String, Object> rec = Json.readObject(line);
+                            String verdict = String.valueOf(rec.getOrDefault("verdict", ""));
+                            String reason = String.valueOf(rec.getOrDefault("reason", ""));
+                            boolean recent = flipRecent(String.valueOf(rec.get("at")), twoWeeksAgo);
+                            if (recent) recentFlips++;
+                            if ("waive".equals(verdict)) {
+                                nWaive++;
+                                if (reason.contains("误报")) {
+                                    nFp++;
+                                    if (recent) recentFp++;
+                                }
+                            } else if ("flip_pass".equals(verdict)) nFlipPass++;
+                            else if ("regen".equals(verdict)) nRegen++;
+                        } catch (Exception ignore) {
+                            // 单行损坏跳过
+                        }
+                    }
+                } catch (Exception ignore) {
+                    // 单文件读取失败跳过
+                }
+            }
+
+            double fpRate = nFail > 0 ? (double) nFp / nFail : -1;
+            boolean fpAlert = nFail > 0 && fpRate > 0.15;
+
+            Map<String, Object> metrics = new LinkedHashMap<>();
+            metrics.put("sheets", sheets.size());
+            metrics.put("shots", nShots);
+            metrics.put("pass", nPass);
+            metrics.put("fail", nFail);
+            metrics.put("skip", nSkip);
+            metrics.put("genFirstPassRate", nShots > 0 ? round2((double) nPass / nShots) : null);
+            metrics.put("flipRate", nFail > 0 ? round2((double) (nWaive + nFlipPass) / nFail) : null);
+            metrics.put("falsePositiveRate", nFail > 0 ? round2(fpRate) : null);
+            metrics.put("regenRate", nFail > 0 ? round2((double) nRegen / nFail) : null);
+            metrics.put("fpAlert", fpAlert);
+            metrics.put("fpAlertThreshold", 0.15);
+
+            Map<String, Object> flips = new LinkedHashMap<>();
+            flips.put("waive", nWaive);
+            flips.put("flipPass", nFlipPass);
+            flips.put("regen", nRegen);
+            flips.put("falsePositive", nFp);
+            flips.put("recentFlips", recentFlips);
+            flips.put("recentFalsePositive", recentFp);
+
+            // ── 两周 0 误伤 → 升硬门禁提示（对应复盘方案 W2-4 的「WARN 两周观察」）──
+            Map<String, Object> hardGate = new LinkedHashMap<>();
+            hardGate.put("windowDays", 14);
+            hardGate.put("eligible", recentFlips > 0 && recentFp == 0);
+            if (recentFlips > 0 && recentFp == 0) {
+                hardGate.put("hint", "近 14 天 " + recentFlips + " 次人判翻转、0 次标「误报」——"
+                        + "当前 WARN 观察判据可评估升硬门禁（FAIL 拦截）。");
+            } else if (recentFp > 0) {
+                hardGate.put("hint", "近 14 天有 " + recentFp + " 次标「误报」的翻转，先查误报判据再谈升级。");
+            } else {
+                hardGate.put("hint", "近 14 天暂无翻转留痕，样本不足，继续观察。");
+            }
+
+            // ── 经验库升级候选（knowledge/directing/_inbox）──
+            List<Map<String, Object>> digestTop = new ArrayList<>();
+            long upgradeCandidates = 0, pendingEntries = 0;
+            Path knowledge = Path.of(prodlineHome, "knowledge", "directing");
+            Path statsP = knowledge.resolve("_inbox").resolve("stats.json");
+            if (Files.isRegularFile(statsP)) {
+                try {
+                    Map<String, Object> stats = Json.readObject(Files.readString(statsP, StandardCharsets.UTF_8));
+                    List<Map.Entry<String, Object>> entries = new ArrayList<>();
+                    for (Map.Entry<String, Object> e : stats.entrySet()) {
+                        if (!(e.getValue() instanceof Map<?, ?> sm)) continue;
+                        long count = countOf(sm);
+                        if (count >= 2) upgradeCandidates++;
+                        entries.add(new java.util.AbstractMap.SimpleEntry<>(e.getKey(), e.getValue()));
+                    }
+                    entries.sort((a, b) -> Long.compare(
+                            countOf((Map<?, ?>) b.getValue()),
+                            countOf((Map<?, ?>) a.getValue())));
+                    for (int i = 0; i < Math.min(8, entries.size()); i++) {
+                        Map.Entry<String, Object> e = entries.get(i);
+                        Map<?, ?> sm = (Map<?, ?>) e.getValue();
+                        Map<String, Object> row = new LinkedHashMap<>();
+                        row.put("signature", e.getKey());
+                        row.put("count", sm.get("count"));
+                        row.put("layers", sm.get("layers"));
+                        row.put("sources", sm.get("sources"));
+                        row.put("last", sm.get("last"));
+                        digestTop.add(row);
+                    }
+                } catch (Exception ignore) {
+                    // stats.json 损坏跳过
+                }
+            }
+            Path inbox = knowledge.resolve("_inbox");
+            if (Files.isDirectory(inbox)) {
+                try (java.util.stream.Stream<Path> s = Files.list(inbox)) {
+                    for (Path md : s.filter(p -> p.getFileName().toString().endsWith(".md")).toList()) {
+                        for (String line : Files.readString(md, StandardCharsets.UTF_8).split("\\R")) {
+                            if (line.startsWith("- [")) pendingEntries++;
+                        }
+                    }
+                } catch (Exception ignore) {
+                    // 草稿区读取失败跳过
+                }
+            }
+
+            Map<String, Object> evolve = new LinkedHashMap<>();
+            evolve.put("digestTop", digestTop);
+            evolve.put("upgradeCandidates", upgradeCandidates);
+            evolve.put("pendingEntries", pendingEntries);
+
+            out.put("metrics", metrics);
+            out.put("flips", flips);
+            out.put("hardGate", hardGate);
+            out.put("evolve", evolve);
+            out.put("sheets", sheets);
+            out.put("generatedAt", LocalDateTime.now().toString());
+        } catch (Exception e) {
+            log.warn("[novel-direct] 自学习看板读取失败：{}", e.getMessage());
+            out.put("error", e.getMessage());
+        }
+        return out;
+    }
+
+    /** 镜级总判：任一门 FAIL 即 fail；含 SKIP 即 skip；否则 pass（大小写不敏感）。 */
+    private static String acceptVerdictOf(Map<?, ?> shot) {
+        Object to = shot.get("text");
+        Object lo = shot.get("lipsync");
+        String tv = to instanceof Map<?, ?> tm ? String.valueOf(tm.get("verdict")).toUpperCase() : "";
+        String lv = lo instanceof Map<?, ?> lm ? String.valueOf(lm.get("verdict")).toUpperCase() : "";
+        if (tv.contains("FAIL") || lv.contains("FAIL")) return "fail";
+        if (tv.contains("SKIP") || lv.contains("SKIP")) return "skip";
+        return "pass";
+    }
+
+    /** 从 stats.json 条目里取跨源命中计数（缺省 0）。 */
+    private static long countOf(Map<?, ?> m) {
+        Object c = m.get("count");
+        return c instanceof Number n ? n.longValue() : 0;
+    }
+
+    /** 判断翻转记录是否落在最近 14 天内（at 为 ISO-8601 秒级时间）。 */
+    private static boolean flipRecent(String at, LocalDateTime twoWeeksAgo) {
+        if (at == null || at.isBlank()) return false;
+        try {
+            String s = at.substring(0, Math.min(19, at.length()));
+            return LocalDateTime.parse(s).isAfter(twoWeeksAgo);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static double round2(double v) {
+        return Math.round(v * 10000.0) / 10000.0;
+    }
+
+    /** 从 profile paths 反推 drama-ext 脚本路径（gateScript 的 grand → drama-ext/<name>）。 */
+    private Path dramaExtScript(Map<String, Object> paths, String name) {
+        for (String anchor : new String[]{"gateScript", "qcScript", "upscaleScript"}) {
+            Object a = paths.get(anchor);
+            if (a == null || String.valueOf(a).isBlank()) continue;
+            Path parent = Path.of(String.valueOf(a)).toAbsolutePath().getParent();
+            Path grand = parent == null ? null : parent.getParent();
+            if (grand == null) continue;
+            Path cand = grand.resolve("drama-ext").resolve(name);
+            if (Files.isRegularFile(cand)) return cand;
+        }
+        throw new IllegalStateException(name + " 定位失败（gateScript/qcScript 未指向 prodline-capability/plugins 内）");
     }
 
     /** 后台第二段·分镜：小说正文 + 已确认编剧 → 分镜表 → prodline check 自校验 → DONE。 */
@@ -267,8 +713,7 @@ public class NovelDirectService {
      * 目录规则：{projects-root}/{yyyyMMdd-HHmmss}-{标题}/（资产边界：项目自产文件不进仓库）。
      */
     public Map<String, Object> confirm(Long id) {
-        NovelDirectProject p = repo.findById(id).orElseThrow(
-                () -> new IllegalArgumentException("任务不存在: " + id));
+        NovelDirectProject p = requireOwned(id);
         if (p.getStatus() != NovelDirectProject.Status.DONE) {
             throw new IllegalStateException("任务未完成自校验（status=" + p.getStatus() + "），不能确认");
         }
@@ -304,8 +749,7 @@ public class NovelDirectService {
 
     /** 详情视图（前端轮询用）。 */
     public Map<String, Object> detail(Long id) {
-        NovelDirectProject p = repo.findById(id).orElseThrow(
-                () -> new IllegalArgumentException("任务不存在: " + id));
+        NovelDirectProject p = requireOwned(id);
         maybeFreeAfterProduction(p);
         Map<String, Object> view = new LinkedHashMap<>();
         view.put("id", p.getId());
@@ -327,7 +771,7 @@ public class NovelDirectService {
         return view;
     }
 
-    /** 任务列表：按创建时间倒序，支持分页（page/size）。 */
+    /** 任务列表：按创建时间倒序，支持分页（page/size）。非 ADMIN 只看自己的任务。 */
     public Map<String, Object> list(int page, int size) {
         if (page < 1) page = 1;
         if (size < 1) size = 20;
@@ -336,8 +780,13 @@ public class NovelDirectService {
         //   ① 数据量一大就整表进内存；② 页码越界时 subList(from,to) 抛异常
         //      （total=0 而 page=2 ⇒ from=20 > to=0 ⇒ IllegalArgumentException）。
         //   改成 SQL 层真分页（与 NovelLibraryController 同款），越界自然返回空页。
-        var pg = repo.findAll(PageRequest.of(page - 1, size,
-                Sort.by(Sort.Direction.DESC, "createdAt")));
+        PageRequest pageable = PageRequest.of(page - 1, size,
+                Sort.by(Sort.Direction.DESC, "createdAt"));
+        // ★ 2026-10-11 越权修复：非 ADMIN 只列自己的任务（与 DramaService.list 的 owner 过滤同口径）。
+        AppUser u = CurrentUser.require();
+        var pg = u.getRole() == AppUser.Role.ADMIN
+                ? repo.findAll(pageable)
+                : repo.findByOwnerId(u.getId(), pageable);
         long total = pg.getTotalElements();
         List<Map<String, Object>> items = new ArrayList<>();
         for (NovelDirectProject p : pg.getContent()) {
@@ -381,8 +830,7 @@ public class NovelDirectService {
      */
     @Transactional
     public Map<String, Object> delete(Long id, boolean force) {
-        NovelDirectProject p = repo.findById(id)
-                .orElseThrow(() -> new IllegalArgumentException("任务不存在：id=" + id));
+        NovelDirectProject p = requireOwned(id);
         NovelDirectProject.Status st = p.getStatus();
         if (RUNNING_STATUS.contains(st) && !force) {
             throw new IllegalStateException("任务正在运行（" + st.name()
@@ -863,7 +1311,7 @@ public class NovelDirectService {
 
     /** 分镜确认（一道门）后的素材生成：初始化项目目录 + 逐角色/逐场景出图 + 自校验清单。 */
     public Map<String, Object> generateAssets(Long id) {
-        NovelDirectProject p = must(id);
+        NovelDirectProject p = requireOwned(id);
         if (p.getStatus() != NovelDirectProject.Status.CONFIRMED && p.getStatus() != NovelDirectProject.Status.FAILED) {
             throw new IllegalStateException("请先完成分镜确认（status=" + p.getStatus() + "）");
         }
@@ -1004,7 +1452,7 @@ public class NovelDirectService {
      * 全部路径自动推导，不需要用户填任何东西——这是"代填直接出片"的核心承诺。
      */
     public Map<String, Object> produce(Long id) {
-        NovelDirectProject p = must(id);
+        NovelDirectProject p = requireOwned(id);
         if (p.getStatus() != NovelDirectProject.Status.ASSETS_DONE) {
             throw new IllegalStateException("请先完成素材验收（status=" + p.getStatus() + "）");
         }
@@ -1162,7 +1610,27 @@ public class NovelDirectService {
 
             // ── run 后台启动（分钟~小时级，前端轮询台账）──────────────
             String runTag = "nd-" + id;
-            prodlineWorkers.submit(() -> runCmd(0, "run", "--profile", profilePath.toString()));
+            // ★ run 退出码必须接住回写状态：此前 PRODUCTION_DONE/PRODUCTION_FAILED 从未被赋值，
+            //   出片永远停在 PRODUCTION_RUNNING，前端看不到"成片完成/失败"，也就没法从出片节点重出。
+            prodlineWorkers.submit(() -> {
+                int code;
+                try {
+                    code = runCmd(0, "run", "--profile", profilePath.toString());
+                } catch (Exception e) {
+                    log.error("[novel-direct] 出片 run 异常 id={}", id, e);
+                    code = -1;
+                }
+                NovelDirectProject q = repo.findById(id).orElse(null);
+                if (q != null) {
+                    q.setStatus(code == 0
+                            ? NovelDirectProject.Status.PRODUCTION_DONE
+                            : NovelDirectProject.Status.PRODUCTION_FAILED);
+                    if (code != 0) {
+                        q.setErrorMsg("成片生产失败（prodline run exit=" + code + "），可在出片节点重新执行");
+                    }
+                    repo.save(q);
+                }
+            });
             p.setStatus(NovelDirectProject.Status.PRODUCTION_RUNNING);
             p.setRunId(runTag);
             p.setRunDir(prodlineHome + "/runs");
@@ -1312,6 +1780,20 @@ public class NovelDirectService {
         return pb.start().waitFor();
     }
 
+    /** 调 Python 脚本（stdout/stderr 合并重定向到临时文件，防无人读管道卡死），返回退出码。 */
+    private int runPython(List<String> cmd, long timeoutSec) throws Exception {
+        ProcessBuilder pb = new ProcessBuilder(cmd);
+        Path log = Files.createTempFile("novel-direct-py", ".log");
+        pb.redirectOutput(log.toFile());
+        pb.redirectErrorStream(true);
+        Process proc = pb.start();
+        if (!proc.waitFor(timeoutSec, java.util.concurrent.TimeUnit.SECONDS)) {
+            proc.destroyForcibly();
+            throw new IllegalStateException("Python 子进程超时（" + timeoutSec + "s）：" + String.join(" ", cmd));
+        }
+        return proc.exitValue();
+    }
+
     /** 素材图片预览（白名单：只允许 projectsRoot 下的文件，防目录穿越）。 */
     public Path previewFile(String path) {
         Path f = Path.of(path).toAbsolutePath().normalize();
@@ -1335,7 +1817,7 @@ public class NovelDirectService {
      */
     @SuppressWarnings("unchecked")
     public Map<String, Object> uploadAsset(Long id, String targetFile, byte[] bytes, String filename) {
-        NovelDirectProject p = must(id);
+        NovelDirectProject p = requireOwned(id);
         if (p.getStatus() != NovelDirectProject.Status.ASSETS_DONE) {
             throw new IllegalStateException("当前状态（" + p.getStatus() + "）不允许替换素材，仅素材验收阶段可替换");
         }
@@ -1392,7 +1874,7 @@ public class NovelDirectService {
      */
     @SuppressWarnings("unchecked")
     public Map<String, Object> regenerateAsset(Long id, String targetFile, String prompt) {
-        NovelDirectProject p = must(id);
+        NovelDirectProject p = requireOwned(id);
         if (p.getStatus() != NovelDirectProject.Status.ASSETS_DONE) {
             throw new IllegalStateException("当前状态（" + p.getStatus() + "）不允许重生成素材，仅素材验收阶段可操作");
         }
@@ -1513,7 +1995,7 @@ public class NovelDirectService {
      * </ol>
      */
     public Map<String, Object> artifacts(Long id) {
-        NovelDirectProject p = must(id);
+        NovelDirectProject p = requireOwned(id);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("id", p.getId());
         out.put("title", p.getTitle());
@@ -1562,7 +2044,7 @@ public class NovelDirectService {
 
     /** 扫盘 + upsert 落库（"刷新"按钮 / 首次打开自动触发）。返回落库后的全部记录。 */
     public List<com.drama.server.model.entity.NovelDirectArtifact> scanAndPersistArtifacts(Long id) {
-        NovelDirectProject p = must(id);
+        NovelDirectProject p = requireOwned(id);
         String dir = p.getProjectDir();
         List<com.drama.server.model.entity.NovelDirectArtifact> saved = new ArrayList<>();
         if (dir == null || dir.isBlank()) return saved;
@@ -1811,6 +2293,31 @@ public class NovelDirectService {
 
     private NovelDirectProject must(Long id) {
         return repo.findById(id).orElseThrow(() -> new IllegalArgumentException("任务不存在: " + id));
+    }
+
+    /**
+     * 归属校验：查存在 + 比归属（2026-10-11 越权修复）。
+     *
+     * <p>与 {@link com.drama.server.service.DramaService#requireOwned} 同型：列表按 owner 过滤、
+     * 详情/子资源/写操作也必须走归属校验——"列表过滤了、详情没过滤，等于没过滤"。
+     *
+     * <p>放行规则：ADMIN 直通；其余必须是任务 owner。历史任务 {@code ownerId} 可能为
+     * {@code null}（建列前的存量），按 fail-closed 处理——只有 ADMIN 能访问，普通角色 403。
+     *
+     * <p>⚠ 只在 HTTP 请求线程调用（依赖 {@code CurrentUser}）；异步 worker 里的
+     * {@code repo.findById} 继续用 {@link #must} / 直查，那里没有当前用户。
+     */
+    public NovelDirectProject requireOwned(Long id) {
+        NovelDirectProject p = must(id);
+        AppUser u = CurrentUser.require();
+        if (u.getRole() == AppUser.Role.ADMIN) {
+            return p;
+        }
+        if (p.getOwnerId() == null || !p.getOwnerId().equals(u.getId())) {
+            throw new CurrentUser.ForbiddenException(
+                    "任务 " + id + " 不属于当前用户（owner=" + p.getOwnerId() + "）");
+        }
+        return p;
     }
 
     private final ExecutorService prodlineWorkers = Executors.newSingleThreadExecutor(r -> {

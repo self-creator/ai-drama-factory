@@ -1,34 +1,14 @@
 /**
- * 全站常量：11 道工序、状态字典、角色、平台。
+ * 全站常量：能力名、平台名、状态字典、角色。
  *
- * ⚠ 11 个阶段必须与后端 StageKey 完全一致 —— README §3.2 的前端坑正是
- *   "后端不返回 stages 字段，前端必须本地补齐"，所以这里就是**唯一权威来源**。
+ * 权威来源是后端（`Capability` 枚举、插件登记的 providerId、各状态枚举）——
+ * 页面只许显示中文名，后端返回的 id 是稳定标识符，只改渲染层、不改请求参数。
  */
-
-/** 11 道生产工序，顺序即执行顺序。 */
-export const STAGES = [
-  { key: 'SCRIPT', label: '剧本生成', icon: 'EditPen' },
-  { key: 'COMPLIANCE', label: '合规检查', icon: 'CircleCheck' },
-  { key: 'CHARACTER', label: '角色设定', icon: 'User' },
-  { key: 'STORYBOARD', label: '分镜脚本', icon: 'Grid' },
-  { key: 'IMAGE', label: '文生图（首帧）', icon: 'Picture' },
-  { key: 'VIDEO', label: '图生视频', icon: 'VideoCamera' },
-  { key: 'QUALITY', label: '质量门禁', icon: 'Medal' },
-  { key: 'TTS', label: '配音合成', icon: 'Microphone' },
-  { key: 'BGM', label: 'BGM 配乐', icon: 'Headset' },
-  { key: 'SUBTITLE', label: '字幕生成', icon: 'Document' },
-  { key: 'COMPOSE', label: '成片合成', icon: 'Film' },
-]
-
-export const STAGE_LABELS = Object.fromEntries(STAGES.map((s) => [s.key, s.label]))
-export const STAGE_ORDER = STAGES.map((s) => s.key)
 
 /**
  * 18 项能力接口的中文名。
  *
  * 权威来源是后端 `Capability` 枚举（com.drama.plugin.api.Capability）——「能力简名 → 中文名」。
- * 注意这跟 STAGE_LABELS 是两套键：工序键是 SCRIPT/COMPOSE，能力键是 ScriptGenerator/VideoComposer。
- * 之前误用 STAGE_LABELS[capability] 取值恒为 undefined，页面上直接显示英文简名。
  */
 export const CAPABILITY_LABELS = {
   // 生产类（绑定 11 道工序）
@@ -148,16 +128,7 @@ export function isSeedSource(id) {
   return String(id || '') === 'seed-demo'
 }
 
-/** 项目状态。 */
-export const PROJECT_STATUS_LABELS = {
-  CREATED: '已创建',
-  RUNNING: '生产中',
-  COMPLETED: '已完成',
-  FAILED: '失败',
-  SUSPENDED: '已挂起（欠费）',
-  CANCELLED: '已取消',
-}
-
+/** 老剧集项目状态标签色（管理后台「剧目状态分布」仍用）。 */
 export const PROJECT_STATUS_TAG = {
   CREATED: 'info',
   RUNNING: 'primary',
@@ -172,36 +143,6 @@ export const ROLES = {
   ADMIN: '管理员',
   EDITOR: '内容编辑',
   REVIEWER: '内容审核',
-}
-
-/** 资产类型。 */
-export const ASSET_LABELS = {
-  IMAGE: '首帧图',
-  VIDEO: '镜头视频',
-  VOICE: '配音',
-  BGM: '配乐',
-  SUBTITLE: '字幕',
-  FILM: '成片',
-  COVER: '封面',
-}
-
-/** 分发单状态。 */
-export const DIST_STATUS_LABELS = {
-  DRAFT: '草稿',
-  SCHEDULED: '已排期',
-  PUBLISHING: '发布中',
-  PUBLISHED: '已发布',
-  FAILED: '失败',
-  CANCELLED: '已取消',
-}
-
-export const DIST_STATUS_TAG = {
-  DRAFT: 'info',
-  SCHEDULED: 'warning',
-  PUBLISHING: 'primary',
-  PUBLISHED: 'success',
-  FAILED: 'danger',
-  CANCELLED: 'info',
 }
 
 /** 模型选型策略。 */
