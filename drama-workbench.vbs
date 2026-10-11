@@ -172,6 +172,62 @@ Else
     End If
 End If
 
+' ---- 3.6) ComfyUI :8188 (image/video gen; GPU service) ----
+'      Same hidden-Run shape as H3 so it survives (a console child
+'      dies on window-close). Flags mirror start_comfyui.bat:
+'      64G RAM leverage (disable-mmap/disable-fast-disk/high-ram) +
+'      ffmpeg8 DLLs + OpenMP/llama runtime clash fix.
+Dim comfyHome, comfyPy, comfyLog, cmdComfy
+comfyHome = "D:\soft\ComfyUI"
+comfyPy   = comfyHome & "\venv\Scripts\python.exe"
+comfyLog  = tmpDir & "\comfyui-silent.log"
+If PortListening("8188") Then
+    Log "ComfyUI already running on 8188, skip"
+ElseIf Not fso.FileExists(comfyPy) Then
+    Log "[WARN] ComfyUI venv python not found, skip ComfyUI"
+Else
+    cmdComfy = "cmd /c cd /d " & q & comfyHome & q & _
+            " && set " & q & "PATH=D:\soft\ffmpeg8-shared\bin;%PATH%" & q & _
+            " && set " & q & "KMP_DUPLICATE_LIB_OK=TRUE" & q & _
+            " && " & q & comfyPy & q & _
+            " main.py --windows-standalone-build --disable-metadata --disable-mmap --disable-fast-disk --high-ram" & _
+            " > " & q & comfyLog & q & " 2>&1"
+    If dryRun Then
+        Log "[dryrun] would start ComfyUI: " & cmdComfy
+    Else
+        Log "starting ComfyUI..."
+        sh.Run cmdComfy, 0, False
+    End If
+End If
+
+' ---- 3.7) llama-server :8081 (local Qwen 27B, novel writing) ----
+'      Must cd into D:\soft\llama.cpp so the CUDA 13.4 runtime DLLs
+'      (cudart64_13.dll etc.) resolve. -ngl 22 = GPU offload baseline.
+Dim llamaDir, llamaExe, llamaModel, llamaLog, cmdLlama
+llamaDir   = "D:\soft\llama.cpp"
+llamaExe   = llamaDir & "\llama-server.exe"
+llamaModel = "D:\soft\ComfyUI\models\LLM\QQZ2026\Qwen3.8-27B-ZeroRefusal-UD-IQ4_XS-MTP-GGUF\Qwen3.8-27B-ZeroRefusal-UD-IQ4_XS-V3-Final-MTP.gguf"
+llamaLog   = tmpDir & "\llama-server-silent.log"
+If PortListening("8081") Then
+    Log "llama already running on 8081, skip"
+ElseIf Not fso.FileExists(llamaExe) Then
+    Log "[WARN] llama-server.exe not found, skip llama"
+ElseIf Not fso.FileExists(llamaModel) Then
+    Log "[WARN] gguf model not found, skip llama"
+Else
+    cmdLlama = "cmd /c cd /d " & q & llamaDir & q & _
+            " && " & q & llamaExe & q & _
+            " -m " & q & llamaModel & q & _
+            " -ngl 22 -c 8192 -t 12 --host 127.0.0.1 --port 8081 --no-reasoning-preserve" & _
+            " > " & q & llamaLog & q & " 2>&1"
+    If dryRun Then
+        Log "[dryrun] would start llama: " & cmdLlama
+    Else
+        Log "starting llama-server..."
+        sh.Run cmdLlama, 0, False
+    End If
+End If
+
 ' ---- 4) wait for vite, then open the page ----
 Dim waited
 waited = 0
