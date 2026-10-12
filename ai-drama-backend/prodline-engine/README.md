@@ -261,14 +261,32 @@ G0 输出 `storyboardStamp`（分镜 md5），与 G3 素材版本戳同一思路
 
 **实测（2026-10-06，天师预告片 EP000 / RTX 3060 12G + 64G DDR4）**：只加 `--disable-mmap` 时，`Model storage policy` 仍打出 `fast_disk=True`、ComfyUI 进程驻留仅 **28.5 GB**；补上 `--disable-fast-disk --high-ram` 后，`fast_disk=**False**`、驻留升至 **42.9 GB**（+14.4 GB，H3 全链权重基本全部常驻）。该次 768×1344/124 帧单镜约 17 分钟。
 
-参考启动式（仍须 ffmpeg8-shared 在 PATH，否则 torchcodec 找不到 DLL）：
+> ⚠ **2026-10-12 实测更正（本机）**：下面这条「必须 ffmpeg8-shared 在 PATH」的写法在本机**不成立且有害**。
+> `C:\Windows\System32` 下 **`api-ms-win-crt-*` 文件数为 0**，导致 `D:\soft\ffmpeg8-shared\bin` 里：
+> 三个 exe（ffmpeg/ffplay/ffprobe）**运行即崩 0xC0000135**，`avcodec-62.dll` 等 **LoadLibrary 全部失败**
+> （torchcodec 也用它，所以「给它找 DLL」这条路本来就是断的）。把它放在 PATH 最前的唯一效果是
+> **每次启动 ComfyUI 都弹一次 Windows「无法启动 ffmpeg.exe」错误框**，而 ComfyUI 自身照常起来
+> （ffmpeg 只在真正写视频时才被用到）——表现为「报错但能用」，极易被忽略。
+
+参考启动式（**可用 ffmpeg 在前，坏包在后**；与 `drama-workbench.vbs`、`D:\soft\ComfyUI\start_comfyui.bat` 同源）：
 
 ```
 cd <ComfyUI 安装目录>
-set PATH=<ffmpeg8-shared 解压目录>\bin;%PATH%
+rem 顺序：仓库自带 N-92722（与后端 FfmpegPathBootstrap 同源）→ H3 自带 6.1.1（唯一带 ffprobe.exe）
+rem       → ffmpeg8-shared 兜底（将来装上 Universal CRT 会自动恢复）
+set PATH=D:\project\code\ai-drama\ai-drama-backend\.tools\ffmpeg;D:\soft\MinimaxH3-ONNX\.h3-workbench\bin;D:\soft\ffmpeg8-shared\bin;%PATH%
 set KMP_DUPLICATE_LIB_OK=TRUE
 python main.py --windows-standalone-build --disable-metadata --disable-mmap --disable-fast-disk --high-ram
 ```
+
+**本机 ffmpeg 现状表（2026-10-12 实测）**
+
+| 路径 | 版本 | ffprobe | 状态 |
+| --- | --- | --- | --- |
+| `D:\soft\ffmpeg8-shared\bin` | ffmpeg 8 | 有exe | ❌ **整包废**：exe 崩、DLL 加载失败（缺 api-ms-win-crt-*） |
+| `ai-drama-backend\.tools\ffmpeg` | N-92722 (2018) | 无 | ✅ 后端 `FfmpegPathBootstrap` 默认解析到此份 |
+| `D:\soft\MinimaxH3-ONNX\.h3-workbench\bin` | 6.1.1 | ✅ **唯一有** | ✅ ComfyUI/VHS 首选（补 ffprobe） |
+| `D:\soft\ffmpeg\ffmpeg.exe` | 6.1.1 gyan | 无 | ✅ 备用（注意路径是 `D:\soft\ffmpeg\ffmpeg.exe`，**没有 `bin\` 子目录**） |
 
 > ⚠ 改的是**共用常驻服务**的启动参数：动之前确认 GPU 上没有别的项目在跑出片，改完用 `prodline doctor --profile <p>` 复核 `comfyui OK HTTP 200`。
 

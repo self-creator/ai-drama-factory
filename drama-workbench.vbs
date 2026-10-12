@@ -200,17 +200,51 @@ End If
 '      dies on window-close). Flags mirror start_comfyui.bat:
 '      64G RAM leverage (disable-mmap/disable-fast-disk/high-ram) +
 '      ffmpeg8 DLLs + OpenMP/llama runtime clash fix.
-Dim comfyHome, comfyPy, comfyLog, cmdComfy
+Dim comfyHome, comfyPy, comfyLog, cmdComfy, comfyPath
 comfyHome = "D:\soft\ComfyUI"
 comfyPy   = comfyHome & "\venv\Scripts\python.exe"
 comfyLog  = tmpDir & "\comfyui-silent.log"
+
+' ---- which ffmpeg does ComfyUI get? (VHS and friends just call "ffmpeg") ----
+' This used to hardcode D:\soft\ffmpeg8-shared\bin FIRST. On this box that
+' package is completely dead: every exe in it aborts with 0xC0000135 because
+' System32 has ZERO api-ms-win-crt-* files, and LoadLibrary on its DLLs
+' (avcodec-62 etc.) fails too. Net effect: each launch popped a Windows
+' "can't start ffmpeg.exe" dialog while ComfyUI itself still came up fine -
+' because ffmpeg is only needed when actually writing a video.
+' Order: explicit %FFMPEG_PATH% -> repo bundled (same ffmpeg the backend
+' resolves in FfmpegPathBootstrap, so one video never crosses two builds)
+' -> H3 bundled 6.1.1 (the only one shipping ffprobe.exe) -> gyan 6.1.1.
+' The broken dir is appended LAST below: harmless today, self-heals if the
+' CRT is ever installed.
+Dim ffmpegBin, ffCand(3), ffItem
+ffCand(0) = sh.ExpandEnvironmentStrings("%FFMPEG_PATH%")
+ffCand(1) = repo & "\ai-drama-backend\.tools\ffmpeg"
+ffCand(2) = "D:\soft\MinimaxH3-ONNX\.h3-workbench\bin"
+ffCand(3) = "D:\soft\ffmpeg"
+ffmpegBin = ""
+For Each ffItem In ffCand
+    If ffItem <> "" And InStr(1, ffItem, "%") = 0 Then
+        If fso.FileExists(ffItem & "\ffmpeg.exe") Then
+            ffmpegBin = ffItem
+            Exit For
+        End If
+    End If
+Next
+Log "ffmpegBin=" & ffmpegBin
+If ffmpegBin <> "" Then
+    comfyPath = ffmpegBin & ";D:\soft\ffmpeg8-shared\bin;%PATH%"
+Else
+    comfyPath = "D:\soft\ffmpeg8-shared\bin;%PATH%"
+    Note "no usable ffmpeg found -> ComfyUI video nodes will fail to write video"
+End If
 If PortListening("8188") Then
     Log "ComfyUI already running on 8188, skip"
 ElseIf Not fso.FileExists(comfyPy) Then
     Note "ComfyUI venv python not found -> ComfyUI NOT started: " & comfyPy
 Else
     cmdComfy = "cmd /c cd /d " & q & comfyHome & q & _
-            " && set " & q & "PATH=D:\soft\ffmpeg8-shared\bin;%PATH%" & q & _
+            " && set " & q & "PATH=" & comfyPath & q & _
             " && set " & q & "KMP_DUPLICATE_LIB_OK=TRUE" & q & _
             " && " & q & comfyPy & q & _
             " main.py --windows-standalone-build --disable-metadata --disable-mmap --disable-fast-disk --high-ram" & _
