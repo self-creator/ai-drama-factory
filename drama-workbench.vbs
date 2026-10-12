@@ -24,7 +24,8 @@ Set sh  = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
 q = Chr(34)
 
-Dim home, tmpDir, repo, logPath, beLog, feLog
+Dim home, tmpDir, repo, logPath, beLog, feLog, notes
+notes = ""
 home    = sh.ExpandEnvironmentStrings("%USERPROFILE%")
 tmpDir  = sh.ExpandEnvironmentStrings("%TEMP%")
 repo    = "D:\project\code\ai-drama"
@@ -47,6 +48,16 @@ Sub Log(msg)
     Set ts = fso.OpenTextFile(logPath, 8, True)   ' 8 = ForAppending
     ts.WriteLine Now & "  " & msg
     ts.Close
+End Sub
+
+' Note(): Log() + collect into `notes`, which is shown in a MsgBox at
+' the end. Everything below runs with window-style 0, so any skipped
+' step (missing jar / missing vite / missing key) used to be invisible
+' and looked exactly like a successful start. Silent degrade is not
+' acceptable here - say what was skipped and why.
+Sub Note(msg)
+    Log "[WARN] " & msg
+    notes = notes & "  - " & msg & vbCrLf
 End Sub
 
 Function PortListening(port)
@@ -74,9 +85,15 @@ ts0.Close
 '      script does NOT inherit the agent session PATH) ----
 Dim javaExe, nodeExe
 javaExe = "D:\soft\jdk-21\bin\java.exe"
-If Not fso.FileExists(javaExe) Then javaExe = "java"
+If Not fso.FileExists(javaExe) Then
+    javaExe = "java"
+    Note "java.exe not found at D:\soft\jdk-21\bin\java.exe, falling back to PATH 'java'"
+End If
 nodeExe = "C:\Users\Administrator\.workbuddy\binaries\node\versions\22.22.2-6\node.exe"
-If Not fso.FileExists(nodeExe) Then nodeExe = "node"
+If Not fso.FileExists(nodeExe) Then
+    nodeExe = "node"
+    Note "node.exe not found at the managed path, falling back to PATH 'node'"
+End If
 Log "javaExe=" & javaExe
 Log "nodeExe=" & nodeExe
 
@@ -97,13 +114,16 @@ If fso.FileExists(keyPath) Then
     kts.Close
     Log "api-key loaded, len=" & Len(key)
 Else
-    Log "[WARN] .silflow-key missing"
+    Note ".silflow-key missing -> real providers will fail auth"
 End If
 
 ' ---- 2) backend :8080 (skip when already listening) ----
-Dim cmdBe
+Dim cmdBe, jarPath
+jarPath = repo & "\ai-drama-backend\drama-server\target\drama-server-1.0.0.jar"
 If PortListening("8080") Then
     Log "backend already running on 8080, skip"
+ElseIf Not fso.FileExists(jarPath) Then
+    Note "backend jar missing -> backend NOT started (run mvn package): " & jarPath
 Else
     cmdBe = "cmd /c cd /d " & q & repo & "\ai-drama-backend\drama-server" & q & _
             " && " & q & javaExe & q & _
@@ -120,9 +140,12 @@ Else
 End If
 
 ' ---- 3) frontend vite :5173 (skip when already listening) ----
-Dim cmdFe
+Dim cmdFe, vitePath
+vitePath = repo & "\ai-drama-frontend\node_modules\vite\bin\vite.js"
 If PortListening("5173") Then
     Log "frontend already running on 5173, skip"
+ElseIf Not fso.FileExists(vitePath) Then
+    Note "vite not installed -> frontend NOT started (run npm i in ai-drama-frontend): " & vitePath
 Else
     cmdFe = "cmd /c cd /d " & q & repo & "\ai-drama-frontend" & q & _
             " && " & q & nodeExe & q & _
@@ -153,7 +176,7 @@ h3Log  = tmpDir & "\h3-webui-silent.log"
 If PortListening("7860") Then
     Log "H3 already running on 7860, skip"
 ElseIf Not fso.FileExists(h3Exe) Then
-    Log "[WARN] h3-workbench.exe not found, skip H3"
+    Note "h3-workbench.exe not found -> H3 WebUI NOT started: " & h3Exe
 Else
     cmdH3 = "cmd /c cd /d " & q & h3Home & q & _
             " && set " & q & "PYTHONPATH=" & h3Home & "\src" & q & _
@@ -184,7 +207,7 @@ comfyLog  = tmpDir & "\comfyui-silent.log"
 If PortListening("8188") Then
     Log "ComfyUI already running on 8188, skip"
 ElseIf Not fso.FileExists(comfyPy) Then
-    Log "[WARN] ComfyUI venv python not found, skip ComfyUI"
+    Note "ComfyUI venv python not found -> ComfyUI NOT started: " & comfyPy
 Else
     cmdComfy = "cmd /c cd /d " & q & comfyHome & q & _
             " && set " & q & "PATH=D:\soft\ffmpeg8-shared\bin;%PATH%" & q & _
@@ -223,7 +246,7 @@ Loop
 If PortListening("5173") Then
     Log "vite is up (waited " & waited & "s)"
 Else
-    Log "[WARN] vite not up after " & waited & "s, opening page anyway"
+    Note "vite did not come up after " & waited & "s -> the page will not load"
 End If
 
 If dryRun Then
@@ -231,4 +254,13 @@ If dryRun Then
 Else
     sh.Run "http://localhost:5173/novel-direct", 1, False
 End If
-Log "done."
+
+If notes <> "" Then
+    Log "[done] completed WITH warnings"
+    If Not dryRun Then
+        MsgBox "Started, but something was skipped:" & vbCrLf & vbCrLf & notes & _
+               vbCrLf & "Full log: " & logPath, 48, "Drama Workbench"
+    End If
+Else
+    Log "done."
+End If
