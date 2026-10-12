@@ -183,6 +183,25 @@
               <div v-for="(e, i) in detail.check.events.errors" :key="i">· {{ e }}</div>
             </el-alert>
             <el-alert v-if="detail.errorMsg && detail.status === 'FAILED'" type="error" :closable="false" :title="detail.errorMsg" class="mb8" />
+
+            <!-- 外部导入：上传图检视（确认前必看） -->
+            <template v-if="detail.importAssets">
+              <div class="check-line" v-if="(detail.importAssets.charImages || []).length">
+                <b>角色图检视：</b>
+                <el-image v-for="f in detail.importAssets.charImages" :key="f.path" :src="ndRawUrl(f.path)"
+                  :preview-src-list="[ndRawUrl(f.path)]" fit="cover"
+                  style="width:72px;height:96px;margin-right:6px;border-radius:4px;" />
+              </div>
+              <div class="check-line" v-if="(detail.importAssets.shotImages || []).length">
+                <b>镜关键帧检视（出视频首参考）：</b>
+                <el-image v-for="f in detail.importAssets.shotImages" :key="f.path" :src="ndRawUrl(f.path)"
+                  :preview-src-list="[ndRawUrl(f.path)]" fit="cover"
+                  style="width:54px;height:96px;margin-right:6px;border-radius:4px;" />
+              </div>
+              <el-alert v-if="!importStagingEmpty" type="info" :closable="false" class="mb8"
+                :title="'导入资产：角色图 ' + (detail.importAssets.charImages || []).length + ' 张、关键帧 '
+                  + (detail.importAssets.shotImages || []).length + ' 张；素材环节将复用角色图，出片时关键帧作对应镜的首参考图'" />
+            </template>
           </template>
 
           <el-table v-if="shots.length" :data="pagedShots" size="small" border class="mb8" :row-class-name="shotRowClass">
@@ -208,10 +227,10 @@
               确认无误，进入下游制作
             </el-button>
             <el-button v-else type="warning" disabled>自校验未通过，确认已被拦截</el-button>
-            <el-button plain :loading="rerunning === 'storyboard'" @click="onRerun('storyboard', '分镜')">
+            <el-button v-if="detail.source !== 'IMPORT'" plain :loading="rerunning === 'storyboard'" @click="onRerun('storyboard', '分镜')">
               {{ detail.checkOverall === 'PASS' ? '不满意，重新生成分镜' : '重新生成分镜（门禁未过）' }}
             </el-button>
-            <span class="hint">重新调用 LLM 拆分并再次自校验；已有分镜会被覆盖</span>
+            <span class="hint">{{ detail.source === 'IMPORT' ? '导入分镜如需修改请改源 JSON 后重新导入' : '重新调用 LLM 拆分并再次自校验；已有分镜会被覆盖' }}</span>
           </div>
           <el-alert v-if="detail.status === 'CONFIRMED' && confirmResult" type="success" :closable="false"
             :title="'分镜已落盘：' + confirmResult.projectDir" class="mb8" />
@@ -362,6 +381,38 @@
         </el-collapse-item>
         </el-collapse>
 
+      </el-tab-pane>
+      <!-- ══════════ 页签三：外部导入（分镜提示 + 角色图）══════════ -->
+      <el-tab-pane label="导入分镜" name="import">
+        <el-card shadow="never" class="mb">
+          <template #header><b>外部导入：分镜提示 + 角色图 → 检视 → 出视频</b>
+            <span class="hint ml8">跳过 AI 编剧/分镜/出图；上传后自动跑结构自校验，检视确认后走同一条素材与出片链</span></template>
+          <el-form label-width="90px">
+            <el-form-item label="标题">
+              <el-input v-model="impTitle" placeholder="如：颜良不想毁灭人类·黄金三章" maxlength="100" style="max-width:420px;" />
+            </el-form-item>
+            <el-form-item label="分镜 JSON">
+              <input type="file" accept=".json,application/json" @change="onImpFile" />
+              <div class="hint" style="width:100%;">prodline 分镜契约（chars/scenes/shots[]，每镜 visual 必填、frames=秒×24）；
+                分镜提示词 md 请先用转换脚本转成 JSON 再上传</div>
+            </el-form-item>
+            <el-form-item label="角色图">
+              <input type="file" accept="image/png,image/jpeg" multiple @change="onImpChars" />
+              <div class="hint" style="width:100%;">文件名主名 = 角色名，如 颜良.png、周满仓.png（可多选；已有角色图导入后素材环节自动复用不再重生成）</div>
+            </el-form-item>
+            <el-form-item label="镜关键帧">
+              <input type="file" accept="image/png,image/jpeg" multiple @change="onImpShots" />
+              <div class="hint" style="width:100%;">文件名主名 = 镜号 shot_id，如 zd-01.png（可多选；出视频时作为该镜的首参考图）</div>
+            </el-form-item>
+            <el-form-item>
+              <el-button type="primary" :loading="importing" :disabled="!impTitle.trim() || !impStoryboardText" @click="onImport">
+                上传并自校验
+              </el-button>
+              <span v-if="impStoryboardText" class="hint ml8">已选分镜 JSON（{{ impStoryboardText.length }} 字符）
+                · 角色图 {{ impCharFiles.length }} 张 · 关键帧 {{ impShotFiles.length }} 张</span>
+            </el-form-item>
+          </el-form>
+        </el-card>
       </el-tab-pane>
     </el-tabs>
 
@@ -630,6 +681,51 @@ async function poll(id) {
       // 轮询期间后端重启/网络抖动不重抛，保持轮询
     }
   }, 4000)
+}
+
+// ── 外部导入（分镜 JSON + 角色图/镜关键帧，2026-10-12）─────────
+const impTitle = ref('')
+const impStoryboardText = ref('')
+const impCharFiles = ref([])
+const impShotFiles = ref([])
+const importing = ref(false)
+/** 后端 /file-raw 预览 URL（projectsRoot 白名单内，含导入暂存区）。 */
+const ndRawUrl = (p) => '/api/novel-direct/file-raw?path=' + encodeURIComponent(p)
+const importStagingEmpty = computed(() => {
+  const ia = detail.value?.importAssets
+  if (!ia) return false
+  return !(ia.charImages || []).length && !(ia.shotImages || []).length
+})
+
+function onImpFile(e) {
+  const f = e.target.files && e.target.files[0]
+  if (!f) return
+  const rd = new FileReader()
+  rd.onload = () => { impStoryboardText.value = String(rd.result || '') }
+  rd.readAsText(f, 'utf-8')
+}
+function onImpChars(e) { impCharFiles.value = Array.from(e.target.files || []) }
+function onImpShots(e) { impShotFiles.value = Array.from(e.target.files || []) }
+
+async function onImport() {
+  importing.value = true
+  try {
+    const fd = new FormData()
+    fd.append('title', impTitle.value)
+    fd.append('storyboard', impStoryboardText.value)
+    for (const f of impCharFiles.value) fd.append('charImages', f)
+    for (const f of impShotFiles.value) fd.append('shotImages', f)
+    const d = await novelDirectApi.importProject(fd)
+    ElMessage.success('导入完成，自校验 ' + (d.checkOverall || '—') + '，请在下方检视分镜与图片')
+    task.value = { id: d.id, status: d.status }
+    detail.value = d
+    stepOpen.value = [3]
+    stopTimer()
+    activeTab.value = 'adapt'   // ③ 自校验/确认与 ④⑤ 段都在改编页签下方
+    if (d.id) history.replaceState(null, '', '?id=' + d.id)
+  } finally {
+    importing.value = false
+  }
 }
 
 function stopTimer() {

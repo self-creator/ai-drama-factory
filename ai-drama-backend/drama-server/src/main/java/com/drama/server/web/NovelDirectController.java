@@ -35,6 +35,22 @@ public class NovelDirectController {
     public record CreateBody(String title, String novelText, String reviewMode) {
     }
 
+    /**
+     * 外部导入（2026-10-12）：上传现成分镜 JSON + 角色图/镜关键帧图，跳过 LLM，
+     * 走 prodline check → 检视确认 → 素材（已有图复用）→ 出片全链。
+     * storyboard=契约 JSON 文本；charImages 文件名主名=角色名；shotImages 文件名主名=shot_id。
+     */
+    @PostMapping(value = "/import", consumes = "multipart/form-data")
+    public Map<String, Object> importProject(
+            @RequestParam("title") String title,
+            @RequestParam(value = "novelText", required = false) String novelText,
+            @RequestParam("storyboard") String storyboard,
+            @RequestParam(value = "charImages", required = false) List<org.springframework.web.multipart.MultipartFile> charImages,
+            @RequestParam(value = "shotImages", required = false) List<org.springframework.web.multipart.MultipartFile> shotImages) throws java.io.IOException {
+        CurrentUser.require();
+        return service.importProject(title, novelText, storyboard, charImages, shotImages);
+    }
+
     /** AI 直出小说：theme 可空（模型自定题材），model 可空（默认千问），mode=full/outline，同步返回 {title, novel, mode}。 */
     public record GenNovelBody(String theme, String model, String mode, String provider, String reviewMode) {
     }

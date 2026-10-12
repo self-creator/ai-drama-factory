@@ -91,6 +91,15 @@ public class NovelDirectProject {
     private String providerId;
 
     /**
+     * 项目来源（2026-10-12）：NOVEL=小说直通（LLM 编剧/分镜）；
+     * IMPORT=外部导入（用户上传分镜 JSON + 角色图/关键帧图，跳过 LLM，
+     * 仍走 prodline check → 确认 → 素材 → 出片全链）。
+     * 数据库列可空（加列时旧数据无默认值），代码层 null 一律按 NOVEL 处理。
+     */
+    @Column(length = 20)
+    private String source = "NOVEL";
+
+    /**
      * 任务归属用户（2026-10-11 越权修复）。
      *
      * <p>可空（历史任务在建列时无归属）：{@code null} 表示"无主"，按 fail-closed

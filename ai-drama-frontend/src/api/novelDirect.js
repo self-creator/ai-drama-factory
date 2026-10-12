@@ -3,6 +3,8 @@ import http from '@/utils/http'
 /** 小说直通：粘贴章节 → 编剧/分镜 → 自校验清单 → 确认落盘。 */
 export const novelDirectApi = {
   create: (body) => http.post('/novel-direct', body),
+  /** 外部导入：分镜 JSON + 角色图/镜关键帧图（FormData），跳过 LLM，走自校验→检视→素材→出片。 */
+  importProject: (formData) => http.post('/novel-direct/import', formData, { timeout: 120000 }),
   generateNovel: (theme, model, mode = 'full', provider = 'local', reviewMode = 'unrestricted') =>
     http.post('/novel-direct/generate-novel', { theme, model, mode, provider, reviewMode }, { timeout: 5400000 }),
   screenplayConfirm: (id) => http.post(`/novel-direct/${id}/screenplay-confirm`),

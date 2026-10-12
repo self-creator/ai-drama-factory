@@ -742,16 +742,19 @@ public class NovelDirectService {
         }
     }
 
-    /** 调 prodline check CLI（creative 预设），输出 JSON 解析后返回。 */
+    /** 调 prodline check CLI（creative 预设），输出 JSON 解析后返回。evFile 可空（外部导入无事件图谱）。 */
     private Map<String, Object> runProdlineCheck(Path sbFile, Path evFile) throws Exception {
         Path outLog = Files.createTempFile("novel-direct-check", ".log");
-        List<String> cmd = List.of("java", "-Dfile.encoding=UTF-8",
+        List<String> cmd = new ArrayList<>(List.of("java", "-Dfile.encoding=UTF-8",
                 "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8",
                 "-cp", prodlineHome + "/target/prodline-engine-1.0.0.jar",
                 "prodline.Main", "check",
                 "--storyboard", sbFile.toString(),
-                "--events", evFile.toString(),
-                "--preset", "creative");
+                "--preset", "creative"));
+        if (evFile != null) {
+            cmd.add("--events");
+            cmd.add(evFile.toString());
+        }
         ProcessBuilder pb = new ProcessBuilder(cmd);
         pb.redirectErrorStream(false);
         pb.redirectOutput(outLog.toFile());
@@ -785,9 +788,18 @@ public class NovelDirectService {
             String safeTitle = p.getTitle().replaceAll("[\\\\/:*?\"<>|]", "_");
             Path dir = Path.of(projectsRoot, slug + "-" + safeTitle, "产线", "_project_data", "novel-direct");
             Files.createDirectories(dir);
-            Files.writeString(dir.resolve("novel-events.json"), p.getEventsJson(), StandardCharsets.UTF_8);
+            if (p.getEventsJson() != null && !p.getEventsJson().isBlank()) {
+                Files.writeString(dir.resolve("novel-events.json"), p.getEventsJson(), StandardCharsets.UTF_8);
+            }
             Files.writeString(dir.resolve("storyboard.json"), p.getStoryboardJson(), StandardCharsets.UTF_8);
             Files.writeString(dir.resolve("适配说明.md"), buildReadme(p), StandardCharsets.UTF_8);
+
+            // 外部导入：把暂存的角色图/关键帧搬进正式项目目录（runAssets 会跳过已存在的、refMap 优先关键帧）
+            if ("IMPORT".equals(p.getSource())) {
+                Path stage = Path.of(projectsRoot, "_imports", String.valueOf(p.getId()));
+                copyTreeIfPresent(stage.resolve("charCards"), dir.resolve("charCards"));
+                copyTreeIfPresent(stage.resolve("关键帧"), dir.getParent().getParent().getParent().resolve("关键帧"));
+            }
 
             p.setStatus(NovelDirectProject.Status.CONFIRMED);
             p.setProjectDir(dir.toString());
@@ -807,6 +819,209 @@ public class NovelDirectService {
         }
     }
 
+    /**
+     * 外部导入（2026-10-12）：用户上传现成分镜 JSON + 角色图/镜关键帧图，跳过 LLM 编剧/分镜/出图，
+     * 仍走 prodline check 自校验 → 用户确认 → 素材 → 出片全链。
+     *
+     * <p>与 create() 的差异：不入 LLM 队列（同步 check，秒级），状态直达 DONE（check FAIL 也是 DONE，
+     * 与 runStoryboard 口径一致，由 confirm() 的 PASS 门禁拦确认）；上传文件先落暂存区
+     * {projects-root}/_imports/{id}/，confirm() 时才搬进正式项目目录（资产边界同规则）。
+     *
+     * @param storyboardJson 分镜表 JSON（prodline StoryboardGate 契约：chars/scenes/sceneSpec/shots[]）
+     * @param charImages     角色图，文件名主名=角色名（如 颜良.png）
+     * @param shotImages     镜关键帧图，文件名主名=shot_id（如 zd-01.png）——produce 时作为该镜首参考图
+     */
+    public Map<String, Object> importProject(String title, String novelText, String storyboardJson,
+                                             List<org.springframework.web.multipart.MultipartFile> charImages,
+                                             List<org.springframework.web.multipart.MultipartFile> shotImages) {
+        if (title == null || title.isBlank()) {
+            throw new IllegalArgumentException("标题不能为空");
+        }
+        if (storyboardJson == null || storyboardJson.isBlank()) {
+            throw new IllegalArgumentException("分镜 JSON 不能为空（可由分镜提示词 md 转换而来）");
+        }
+        Map<String, Object> sb = Json.readObject(storyboardJson);
+        if (sb == null) {
+            throw new IllegalArgumentException("分镜 JSON 不可解析");
+        }
+        Map<String, Object> norm = normalizeImportStoryboard(sb);
+
+        NovelDirectProject p = new NovelDirectProject();
+        p.setTitle(title.trim());
+        p.setNovelText(novelText == null || novelText.isBlank()
+                ? "【外部导入】分镜与角色图由用户上传，未经过 LLM 编剧。" : novelText);
+        p.setOwnerId(CurrentUser.requireId());
+        p.setSource("IMPORT");
+        p.setProviderId("import");
+        p.setStatus(NovelDirectProject.Status.CHECKING);
+        @SuppressWarnings("unchecked")
+        List<Object> shots = (List<Object>) norm.get("shots");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> chars = (Map<String, Object>) norm.get("chars");
+        p.setSummary("外部导入：" + shots.size() + " 镜 / " + chars.size() + " 角色"
+                + "（角色图 " + sizeOf(charImages) + "，关键帧 " + sizeOf(shotImages) + "）");
+        p.setStoryboardJson(Json.write(norm));
+        p = repo.save(p);
+
+        // 暂存上传图：_imports/{id}/charCards、_imports/{id}/关键帧（confirm() 搬进正式目录）
+        List<String> warns = new ArrayList<>();
+        try {
+            Path stage = Path.of(projectsRoot, "_imports", String.valueOf(p.getId()));
+            Path cardDir = stage.resolve("charCards");
+            Path kfDir = stage.resolve("关键帧");
+            Files.createDirectories(cardDir);
+            Files.createDirectories(kfDir);
+            if (charImages != null) {
+                for (org.springframework.web.multipart.MultipartFile f : charImages) {
+                    if (f == null || f.isEmpty()) continue;
+                    String base = baseName(f.getOriginalFilename());
+                    if (base.isBlank()) { warns.add("角色图文件名缺主名，已跳过：" + f.getOriginalFilename()); continue; }
+                    f.transferTo(cardDir.resolve(base + ".png"));
+                }
+            }
+            if (shotImages != null) {
+                for (org.springframework.web.multipart.MultipartFile f : shotImages) {
+                    if (f == null || f.isEmpty()) continue;
+                    String base = baseName(f.getOriginalFilename());
+                    if (base.isBlank()) { warns.add("关键帧文件名缺主名，已跳过：" + f.getOriginalFilename()); continue; }
+                    f.transferTo(kfDir.resolve(base + ".png"));
+                }
+            }
+            // 自校验：只查分镜契约（无事件图谱，--events 缺省）
+            Path tmp = Files.createTempDirectory("nd-import-" + p.getId());
+            Path sbFile = tmp.resolve("storyboard.json");
+            Files.writeString(sbFile, p.getStoryboardJson(), StandardCharsets.UTF_8);
+            Map<String, Object> check = runProdlineCheck(sbFile, null);
+            p.setCheckJson(Json.write(check));
+            p.setCheckOverall(String.valueOf(check.getOrDefault("overall", "FAIL")));
+            p.setStatus(NovelDirectProject.Status.DONE);
+            if (!warns.isEmpty()) {
+                p.setErrorMsg("导入警告：" + truncate(String.join("；", warns), 900));
+            }
+            repo.save(p);
+            notifyStatus(p, "DONE", "外部导入完成，自校验 " + p.getCheckOverall() + "，请检视后确认");
+        } catch (Exception e) {
+            log.error("[novel-direct] 导入失败 id={}", p.getId(), e);
+            p.setStatus(NovelDirectProject.Status.FAILED);
+            p.setErrorMsg("导入：" + truncate(String.valueOf(e.getMessage()), 900));
+            repo.save(p);
+        }
+        return detail(p.getId());
+    }
+
+    /** 导入分镜规范化：镜像 SilflowNovelAdapter.normalizeShots 的兜底口径（id/shot_id/frames/visual/lines）。 */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> normalizeImportStoryboard(Map<String, Object> sb) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("novel", String.valueOf(sb.getOrDefault("novel", "")));
+        Map<String, Object> chars = asMap(sb.get("chars"));
+        if (chars.isEmpty()) {
+            throw new IllegalArgumentException("chars 角色锚点不能为空（角色名 → 40 字内外貌锚点）");
+        }
+        out.put("chars", chars);
+        List<Object> scenes = sb.get("scenes") instanceof List<?> l && !l.isEmpty()
+                ? new ArrayList<Object>(l) : List.of("s01");
+        out.put("scenes", scenes);
+        if (sb.get("sceneSpec") instanceof Map<?, ?> spec) {
+            out.put("sceneSpec", spec);
+        }
+        if (!(sb.get("shots") instanceof List<?> raw) || raw.isEmpty()) {
+            throw new IllegalArgumentException("shots 不能为空");
+        }
+        List<Object> shots = new ArrayList<>();
+        int seq = 0;
+        for (Object o : raw) {
+            if (!(o instanceof Map<?, ?>)) continue;
+            Map<String, Object> s = new LinkedHashMap<>((Map<String, Object>) o);
+            seq++;
+            s.put("id", s.get("id") instanceof Number n ? n.intValue() : seq);
+            String shotId = s.get("shot_id") == null || String.valueOf(s.get("shot_id")).isBlank()
+                    ? String.format("zd-%02d", seq) : String.valueOf(s.get("shot_id"));
+            s.put("shot_id", shotId);
+            s.put("scene", String.valueOf(s.getOrDefault("scene", scenes.get(0))));
+            String visual = String.valueOf(s.getOrDefault("visual", "")).trim();
+            if (visual.isEmpty()) {
+                throw new IllegalArgumentException("第 " + seq + " 镜 visual 画面描述不能为空");
+            }
+            s.put("visual", visual);
+            s.put("characters", s.get("characters") instanceof List<?> cl ? cl : List.of());
+            s.put("lines", s.get("lines") instanceof List<?> ll ? ll : List.of());
+            s.put("events", s.get("events") instanceof List<?> el ? el : List.of());
+            int frames;
+            if (s.get("frames") instanceof Number n) {
+                frames = n.intValue();
+            } else if (s.get("durationSec") instanceof Number n) {
+                frames = (int) Math.round(n.doubleValue() * 24);
+            } else {
+                frames = 72;
+            }
+            s.put("frames", Math.max(48, Math.min(144, frames)));
+            shots.add(s);
+        }
+        if (shots.isEmpty()) {
+            throw new IllegalArgumentException("shots 里没有合法的镜对象");
+        }
+        out.put("shots", shots);
+        return out;
+    }
+
+    private static int sizeOf(List<org.springframework.web.multipart.MultipartFile> l) {
+        return l == null ? 0 : (int) l.stream().filter(f -> f != null && !f.isEmpty()).count();
+    }
+
+    /** 文件名主名（去扩展名，清洗非法字符）；无法得出主名返回空串。 */
+    private static String baseName(String filename) {
+        if (filename == null) return "";
+        String t = Path.of(filename).getFileName().toString();
+        int dot = t.lastIndexOf('.');
+        if (dot > 0) t = t.substring(0, dot);
+        return sanitize(t);
+    }
+
+    /** 目录存在则整目录拷入目标（不递归子目录，导入资产只有一层 png）。目标目录自动创建。 */
+    private static void copyTreeIfPresent(Path src, Path dst) throws java.io.IOException {
+        if (!Files.isDirectory(src)) return;
+        Files.createDirectories(dst);
+        try (var s = Files.list(src)) {
+            for (Path f : s.toList()) {
+                if (Files.isRegularFile(f)) {
+                    Files.copy(f, dst.resolve(f.getFileName().toString()),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+        }
+    }
+
+    /** 导入暂存区图片清单（检视用）：[{name,path,size}]，路径经 /api/novel-direct/file-raw 预览。 */
+    private Map<String, Object> importStagingView(NovelDirectProject p) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        Path stage = Path.of(projectsRoot, "_imports", String.valueOf(p.getId()));
+        out.put("charImages", listImages(stage.resolve("charCards")));
+        out.put("shotImages", listImages(stage.resolve("关键帧")));
+        return out;
+    }
+
+    private List<Map<String, Object>> listImages(Path dir) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        if (!Files.isDirectory(dir)) return out;
+        try (var s = Files.list(dir)) {
+            for (Path f : s.toList()) {
+                if (!Files.isRegularFile(f)) continue;
+                String n = f.getFileName().toString().toLowerCase();
+                if (!n.endsWith(".png") && !n.endsWith(".jpg") && !n.endsWith(".jpeg")) continue;
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("name", f.getFileName().toString());
+                m.put("path", f.toString());
+                m.put("size", Files.size(f));
+                out.add(m);
+            }
+        } catch (Exception e) {
+            log.warn("[novel-direct] 列导入暂存图失败：{}", e.getMessage());
+        }
+        out.sort((a, b) -> String.valueOf(a.get("name")).compareTo(String.valueOf(b.get("name"))));
+        return out;
+    }
+
     /** 详情视图（前端轮询用）。 */
     public Map<String, Object> detail(Long id) {
         NovelDirectProject p = requireOwned(id);
@@ -815,6 +1030,7 @@ public class NovelDirectService {
         view.put("id", p.getId());
         view.put("title", p.getTitle());
         view.put("status", p.getStatus().name());
+        view.put("source", p.getSource());
         view.put("providerId", p.getProviderId());
         view.put("summary", p.getSummary());
         view.put("checkOverall", p.getCheckOverall());
@@ -822,6 +1038,10 @@ public class NovelDirectService {
         view.put("projectDir", p.getProjectDir());
         view.put("createdAt", String.valueOf(p.getCreatedAt()));
         view.put("updatedAt", String.valueOf(p.getUpdatedAt()));
+        // 外部导入：暂存区图片清单（检视用，前端经 /file-raw 预览）
+        if ("IMPORT".equals(p.getSource())) {
+            view.put("importAssets", importStagingView(p));
+        }
         // 确认清单：分镜/事件本体 + 自校验报告（前端渲染成清单）
         if (p.getEventsJson() != null) view.put("events", Json.readObject(p.getEventsJson()));
         if (p.getStoryboardJson() != null) view.put("storyboard", Json.readObject(p.getStoryboardJson()));
@@ -1425,9 +1645,24 @@ public class NovelDirectService {
             for (Map.Entry<String, Object> e : chars.entrySet()) {
                 String name = e.getKey();
                 String anchor = String.valueOf(e.getValue());
+                Path out = cards.resolve(name + ".png");
+                // 已有角色卡（外部导入/上轮已出）：跳过生成与 Edit 变体，直接登记复用（可断点续跑）
+                if (Files.isRegularFile(out) && Files.size(out) > 0) {
+                    Files.copy(out, refDir.resolve(name + ".png"),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    row.put("type", "char");
+                    row.put("name", name);
+                    row.put("anchor", anchor);
+                    row.put("file", out.toString());
+                    row.put("ok", true);
+                    row.put("source", "import");
+                    cardRows.add(row);
+                    log.info("[novel-direct] 角色卡已存在，复用不重生成 id={} {}", id, name);
+                    continue;
+                }
                 String prompt = "电影质感半身定妆照：" + anchor
                         + "。正面站姿，纯色浅灰背景，柔和顶光，细节清晰，写实风格，短剧角色定妆图";
-                Path out = cards.resolve(name + ".png");
                 genImage(tpl, prompt, seed += 7919, "nd_" + id + "_char_" + sanitize(name), out);
                 Map<String, Object> row = new LinkedHashMap<>();
                 row.put("type", "char");
@@ -1499,12 +1734,19 @@ public class NovelDirectService {
                 }
                 String prompt = "电影质感空镜场景图：" + detail + "。无人物，氛围与光线明确，写实风格，短剧场景概念图";
                 Path out = sceneLib.resolve("场景_" + sanitize(scene) + ".png");
-                genImage(tpl, prompt, seed += 6271, "nd_" + id + "_scene_" + sanitize(scene), out);
                 Map<String, Object> row = new LinkedHashMap<>();
                 row.put("type", "scene");
                 row.put("name", scene);
                 row.put("file", out.toString());
                 row.put("prompt", prompt);
+                // 已有场景图（导入/上轮已出）：跳过生成直接复用
+                if (Files.isRegularFile(out) && Files.size(out) > 0) {
+                    row.put("ok", true);
+                    row.put("source", "import");
+                    sceneRows.add(row);
+                    continue;
+                }
+                genImage(tpl, prompt, seed += 6271, "nd_" + id + "_scene_" + sanitize(scene), out);
                 row.put("ok", Files.size(out) > 0);
                 row.put("seed", seed);
                 row.put("source", "ai");
@@ -1512,10 +1754,21 @@ public class NovelDirectService {
             }
 
             // ── ⑤ 参考图拷进 ComfyUI input（gen 阶段 REF_IMAGE 用；refDir 已在③创建）────
+            //   2026-10-12：优先用导入的镜关键帧（root/关键帧/{shot_id}.png）作该镜首参考图——
+            //   H3NativePlugin 的 refMap(shot_id) 本就是最高优先级，正好承接"先检视图再出视频"的链路。
             String refDirName = "ND" + id + "_refs";
+            Path kfDir = root.resolve("关键帧");
             Map<String, String> refMap = new LinkedHashMap<>();
             for (Object o : shots) {
                 Map<String, Object> shot = (Map<String, Object>) o;
+                String shotId = String.valueOf(shot.get("shot_id"));
+                Path kf = kfDir.resolve(shotId + ".png");
+                if (Files.isRegularFile(kf) && Files.size(kf) > 0) {
+                    Files.copy(kf, refDir.resolve("kf_" + shotId + ".png"),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    refMap.put(shotId, refDirName + "/kf_" + shotId + ".png");
+                    continue;
+                }
                 List<Object> cs = shot.get("characters") instanceof List<?> l && !l.isEmpty()
                         ? new ArrayList<Object>(l) : List.of(chars.keySet().iterator().next());
                 String firstChar = String.valueOf(cs.get(0));
@@ -1523,7 +1776,7 @@ public class NovelDirectService {
                 if (Files.isRegularFile(card)) {
                     Files.copy(card, refDir.resolve(firstChar + ".png"),
                             java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-                    refMap.put(String.valueOf(shot.get("shot_id")), refDirName + "/" + firstChar + ".png");
+                    refMap.put(shotId, refDirName + "/" + firstChar + ".png");
                 }
             }
 
