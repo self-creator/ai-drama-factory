@@ -430,7 +430,7 @@ public final class Main {
 
     private static int runCmd(String[] a) throws Exception {
         String profilePath = argValue(a, "--profile");
-        if (profilePath == null) { System.err.println("用法: run --profile <profile.json> [--fromStage id] [--only id] [--skip a,b] [--dry-run]"); return 2; }
+        if (profilePath == null) { System.err.println("用法: run --profile <profile.json> [--fromStage id] [--until id] [--only id] [--skip a,b] [--dry-run]"); return 2; }
         Map<String, Object> profile = Json.parseObj(Files.readString(Path.of(profilePath), StandardCharsets.UTF_8));
         List<String> skip = new ArrayList<>();
         String from = argValue(a, "--fromStage");
@@ -559,6 +559,28 @@ public final class Main {
                             + "按「必须跑」的声明移除该跳过项，本次会真跑");
                 }
             }
+        }
+        // --until <id>：只跑到指定阶段为止（含），其后阶段全部 SKIP——试跑模式的地基：
+        // 试跑只需 gen 出指定镜并验证，下游 g1/assemble 等按"全量 34 镜"对账，对部分产物必 FAIL
+        // （2026-10-12 实跑：3 镜试跑 gen 全 PASS，g1 因缺 31 镜 FAIL → 整 run 被判 FAILED，
+        //  3 条好视频被状态机埋没）。与 --only 同一 skip 机制；--only 声明的阶段不受 --until 影响。
+        String until = argValue(a, "--until");
+        if (until != null) {
+            boolean knownUntil = false;
+            for (var s : stages) if (s.id().equals(until)) { knownUntil = true; break; }
+            if (!knownUntil) {
+                StringBuilder knownAll = new StringBuilder();
+                for (var s : stages) { if (knownAll.length() > 0) knownAll.append(","); knownAll.append(s.id()); }
+                System.err.println("--until 指定的阶段不存在: " + until + "（已有阶段: " + knownAll + "）");
+                return 2;
+            }
+            boolean past = false;
+            int n = 0;
+            for (var s : stages) {
+                if (s.id().equals(until)) { past = true; continue; }
+                if (past && !skip.contains(s.id())) { skip.add(s.id()); n++; }
+            }
+            System.out.println("[--until] " + until + " 之后的 " + n + " 个阶段加入跳过集合（本次只跑到 " + until + " 为止）");
         }
         // --dry-run：零副作用演练（flow-run 取优移植）——必须在建 runDir 之前做：
         // 不碰 runsDir、不建 runDir、不写台账，只验证动作已注册 + waits 引用存在，并打印计划。

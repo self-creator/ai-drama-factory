@@ -1909,8 +1909,11 @@ public class NovelDirectService {
      */
     public Map<String, Object> produce(Long id, List<Integer> trialShots) {
         NovelDirectProject p = requireOwned(id);
-        if (p.getStatus() != NovelDirectProject.Status.ASSETS_DONE) {
-            throw new IllegalStateException("请先完成素材验收（status=" + p.getStatus() + "）");
+        // ASSETS_DONE=首跑；DONE/FAILED=试跑后全量重跑/失败重跑（gen.skipExisting 复用已有镜，不重烧 GPU）
+        if (p.getStatus() != NovelDirectProject.Status.ASSETS_DONE
+                && p.getStatus() != NovelDirectProject.Status.PRODUCTION_DONE
+                && p.getStatus() != NovelDirectProject.Status.PRODUCTION_FAILED) {
+            throw new IllegalStateException("当前状态（" + p.getStatus() + "）不可出片，请先完成素材验收");
         }
         final List<Integer> trial = trialShots == null || trialShots.isEmpty() ? null : trialShots;
         // ComfyUI 未跑时不阻塞 HTTP（冷启动 1~3 分钟会超前端 60s 超时）：
@@ -1953,9 +1956,13 @@ public class NovelDirectService {
 
     private Map<String, Object> doProduce(Long id, List<Integer> trialShots) {
         NovelDirectProject p = must(id);
+        // 与 produce() 同口径：ASSETS_DONE/COMFY_BOOTING=首跑；DONE/FAILED=试跑后全量重跑/失败重跑
+        //（2026-10-12 实跑：试跑把状态推到 DONE 后，这里只认 ASSETS_DONE ⇒ 全量出片被 409 挡死）
         if (p.getStatus() != NovelDirectProject.Status.ASSETS_DONE
-                && p.getStatus() != NovelDirectProject.Status.COMFY_BOOTING) {
-            throw new IllegalStateException("请先完成素材验收（status=" + p.getStatus() + "）");
+                && p.getStatus() != NovelDirectProject.Status.COMFY_BOOTING
+                && p.getStatus() != NovelDirectProject.Status.PRODUCTION_DONE
+                && p.getStatus() != NovelDirectProject.Status.PRODUCTION_FAILED) {
+            throw new IllegalStateException("当前状态（" + p.getStatus() + "）不可出片，请先完成素材验收");
         }
         try {
             Map<String, Object> asset = Json.readObject(p.getAssetJson());
@@ -2050,10 +2057,13 @@ public class NovelDirectService {
                     .toString().replace('\\', '/'));
             genArgs.put("propTemplatePath3", copyTemplate(pd, "h3native_template_3ref.json")
                     .toString().replace('\\', '/'));
-            // 试跑模式（2026-10-12）：只出指定镜——与 regenShots 同一 gen.only 机制，正式全量重写 profile 后自然失效
+            // 试跑模式（2026-10-12）：only=只出指定镜；skipExisting=true ⇒ 重试跑同镜不重烧 GPU
+            //（要换 seed 重出走 regenShots，它显式 skipExisting=false）。
+            // 全量/试跑都开断电续传（H3NativePlugin 的设计意图）：出片中断重跑只补缺镜。
+            genArgs.put("skipExisting", true);
+            genArgs.put("skipMinBytes", 200000L);   // 产物 <200KB 视为坏片不算"已存在"
             if (trialShots != null && !trialShots.isEmpty()) {
                 genArgs.put("only", new ArrayList<Integer>(trialShots));
-                genArgs.put("skipExisting", false);
             }
             gen.put("gen", genArgs);
             paths.put("qcJson", delivery.resolve("qc.json").toString().replace('\\', '/'));
@@ -2089,6 +2099,9 @@ public class NovelDirectService {
 
             // ── run 后台启动（分钟~小时级，前端轮询台账）──────────────
             String runTag = "nd-" + id;
+            // 试跑模式：--until gen 只跑到出镜为止——下游 g1/assemble 按"全量"对账，
+            // 对部分产物必 FAIL（2026-10-12 实跑：3 镜 gen 全 PASS 却被 g1 判整 run FAILED）。
+            final boolean isTrial = trialShots != null && !trialShots.isEmpty();
             // ★ run 退出码必须接住回写状态：此前 PRODUCTION_DONE/PRODUCTION_FAILED 从未被赋值，
             //   出片永远停在 PRODUCTION_RUNNING，前端看不到"成片完成/失败"，也就没法从出片节点重出。
             prodlineWorkers.submit(() -> {
@@ -2096,7 +2109,9 @@ public class NovelDirectService {
                 int code = -1;
                 Process proc = null;
                 try {
-                    proc = startRunProcess("run", "--profile", profilePath.toString());
+                    proc = isTrial
+                            ? startRunProcess("run", "--profile", profilePath.toString(), "--until", "gen")
+                            : startRunProcess("run", "--profile", profilePath.toString());
                     runningProcs.put(id, proc);
                     if (cancelRequested.remove(id)) {      // 启动瞬间被取消 → 杀掉刚起的进程
                         killTree(proc);
@@ -2116,12 +2131,13 @@ public class NovelDirectService {
                     q.setStatus(code == 0
                             ? NovelDirectProject.Status.PRODUCTION_DONE
                             : NovelDirectProject.Status.PRODUCTION_FAILED);
-                    if (code != 0) {
-                        q.setErrorMsg("成片生产失败（prodline run exit=" + code + "），可在出片节点重新执行");
-                    }
+                    // ★ 成功必须清掉上一轮失败的 errorMsg，否则旧失败文案挂在 DONE 状态上误导
+                    q.setErrorMsg(code == 0 ? null
+                            : "成片生产失败（prodline run exit=" + code + "），可在出片节点重新执行");
                     repo.save(q);
                     notifyStatus(q, q.getStatus().name(),
-                            code == 0 ? "成片已产出，可前往查看或导出"
+                            code == 0 ? (isTrial ? "试跑完成（只出了指定镜，可看片定质量；全量出片请再点出片）"
+                                                 : "成片已产出，可前往查看或导出")
                                     : "成片生产失败（exit=" + code + "），可在出片节点重新执行");
                 }
             });
