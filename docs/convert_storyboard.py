@@ -57,7 +57,7 @@ for c in chunks:
         "characters": chars_hit,
         "lines": lines,
         "frames": 72,
-        "events": [],
+        "events": [f"ev{len(shots) + 1:02d}"],  # 一镜一事件溯源（gates.eventGraph 硬门禁要求）
         "keyframePrompt": kf,
     })
 

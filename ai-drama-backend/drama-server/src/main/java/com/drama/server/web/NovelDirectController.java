@@ -171,11 +171,19 @@ public class NovelDirectController {
         return service.generateAssets(id);
     }
 
-    /** 二道门：素材确认后代填全部配置直接出片（doctor 过了才起 run）。 */
+    /** 二道门：素材确认后代填全部配置直接出片（doctor 过了才起 run）。shots 非空 = 试跑模式只出指定镜。 */
     @PostMapping("/{id}/produce")
-    public Map<String, Object> produce(@PathVariable Long id) {
+    public Map<String, Object> produce(@PathVariable Long id,
+                                       @RequestParam(value = "shots", required = false) String shots) {
         CurrentUser.require();
-        return service.produce(id);
+        List<Integer> trial = null;
+        if (shots != null && !shots.isBlank()) {
+            trial = new java.util.ArrayList<>();
+            for (String s : shots.split(",")) {
+                trial.add(Integer.valueOf(s.trim()));
+            }
+        }
+        return service.produce(id, trial);
     }
 
     /** 取消出片：kill 当前 run 进程树，回退到素材已确认（可重新出片）。 */

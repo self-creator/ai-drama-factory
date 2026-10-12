@@ -790,6 +790,10 @@ public class NovelDirectService {
             Files.createDirectories(dir);
             if (p.getEventsJson() != null && !p.getEventsJson().isBlank()) {
                 Files.writeString(dir.resolve("novel-events.json"), p.getEventsJson(), StandardCharsets.UTF_8);
+            } else {
+                // 外部导入无事件图谱：doctor 要求 novelEvents 文件存在（fail-closed），
+                // 落一个空图占位（适配在上游已完成，run 流程不消费事件内容）。
+                Files.writeString(dir.resolve("novel-events.json"), "{\"events\":[]}", StandardCharsets.UTF_8);
             }
             Files.writeString(dir.resolve("storyboard.json"), p.getStoryboardJson(), StandardCharsets.UTF_8);
             Files.writeString(dir.resolve("适配说明.md"), buildReadme(p), StandardCharsets.UTF_8);
@@ -845,6 +849,11 @@ public class NovelDirectService {
             throw new IllegalArgumentException("分镜 JSON 不可解析");
         }
         Map<String, Object> norm = normalizeImportStoryboard(sb);
+        // 事件溯源自动合成（2026-10-12）：run 流程的 gates.eventGraph 是硬门禁——每镜必须声明 events
+        // 且引用必须落在图谱内。外部导入没有上游图谱可引，故：
+        // ① 全部镜缺 events 声明 → 按"一镜一事件"合成（ev01..evNN，chapter 取镜号章节数）；
+        // ② 已有声明 → 按引用补齐图谱条目（引用了但图谱里没有的 id 由首引用镜提供 chapter/chars）。
+        String synthEvents = synthesizeEventGraph(norm);
 
         NovelDirectProject p = new NovelDirectProject();
         p.setTitle(title.trim());
@@ -861,6 +870,9 @@ public class NovelDirectService {
         p.setSummary("外部导入：" + shots.size() + " 镜 / " + chars.size() + " 角色"
                 + "（角色图 " + sizeOf(charImages) + "，关键帧 " + sizeOf(shotImages) + "）");
         p.setStoryboardJson(Json.write(norm));
+        if (synthEvents != null) {
+            p.setEventsJson(synthEvents);
+        }
         p = repo.save(p);
 
         // 暂存上传图：_imports/{id}/charCards、_imports/{id}/关键帧（confirm() 搬进正式目录）
@@ -967,6 +979,61 @@ public class NovelDirectService {
 
     private static int sizeOf(List<org.springframework.web.multipart.MultipartFile> l) {
         return l == null ? 0 : (int) l.stream().filter(f -> f != null && !f.isEmpty()).count();
+    }
+
+    /**
+     * 为导入分镜合成事件溯源图谱（gates.eventGraph 硬门禁）。
+     * 返回图谱 JSON（写入 eventsJson）；全部镜已有合法声明且无需补图时返回 null（保留"无图谱"现状，
+     * 由 check/报错如实暴露）。镜号 IMG-S-01-xx 的章节号取 01。
+     */
+    @SuppressWarnings("unchecked")
+    private String synthesizeEventGraph(Map<String, Object> norm) {
+        List<Object> shots = (List<Object>) norm.get("shots");
+        // ① 全缺声明 → 一镜一事件
+        boolean noneDeclared = shots.stream().allMatch(s -> {
+            List<?> el = (List<?>) ((Map<String, Object>) s).get("events");
+            return el == null || el.isEmpty();
+        });
+        if (noneDeclared) {
+            for (int i = 0; i < shots.size(); i++) {
+                ((Map<String, Object>) shots.get(i)).put("events", List.of(String.format("ev%02d", i + 1)));
+            }
+        }
+        // ② 收集全部引用，按引用补齐图谱条目
+        Map<String, Map<String, Object>> evById = new LinkedHashMap<>();
+        for (Object o : shots) {
+            Map<String, Object> s = (Map<String, Object>) o;
+            List<?> els = (List<?>) s.get("events");
+            if (els == null || els.isEmpty()) continue;   // 个别镜缺声明：留给 gate 如实报错
+            for (Object e : els) {
+                String eid = String.valueOf(e);
+                evById.computeIfAbsent(eid, k -> {
+                    Map<String, Object> ev = new LinkedHashMap<>();
+                    ev.put("id", k);
+                    ev.put("chapter", chapterOfShotId(String.valueOf(s.get("shot_id"))));
+                    ev.put("title", truncate("镜 " + s.get("shot_id"), 60));
+                    ev.put("summary", truncate(String.valueOf(s.get("visual")), 120));
+                    if (s.get("characters") instanceof List<?> cl && !cl.isEmpty()) ev.put("chars", cl);
+                    return ev;
+                });
+            }
+        }
+        if (evById.isEmpty()) return null;
+        Map<String, Object> graph = new LinkedHashMap<>();
+        graph.put("novel", String.valueOf(norm.getOrDefault("novel", "")));
+        graph.put("events", new ArrayList<>(evById.values()));
+        return Json.write(graph);
+    }
+
+    /** IMG-S-01-01 → 1；解析不出回落 1。 */
+    private static int chapterOfShotId(String shotId) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?:SHOT|IMG-S-)(\\d+)").matcher(shotId == null ? "" : shotId);
+        try {
+            return m.find() ? Math.max(1, Integer.parseInt(m.group(1))) : 1;
+        } catch (NumberFormatException nfe) {
+            return 1;
+        }
     }
 
     /** 文件名主名（去扩展名，清洗非法字符）；无法得出主名返回空串。 */
@@ -1833,10 +1900,19 @@ public class NovelDirectService {
      * 全部路径自动推导，不需要用户填任何东西——这是"代填直接出片"的核心承诺。
      */
     public Map<String, Object> produce(Long id) {
+        return produce(id, null);
+    }
+
+    /**
+     * 出片。trialShots 非空 = 试跑模式：只出这些镜（注入 gen.only），走同一条 doctor→run→验收链，
+     * 状态机与全量出片完全一致；正式全量时 doProduce 会重新代填 profile，试跑注入自然失效。
+     */
+    public Map<String, Object> produce(Long id, List<Integer> trialShots) {
         NovelDirectProject p = requireOwned(id);
         if (p.getStatus() != NovelDirectProject.Status.ASSETS_DONE) {
             throw new IllegalStateException("请先完成素材验收（status=" + p.getStatus() + "）");
         }
+        final List<Integer> trial = trialShots == null || trialShots.isEmpty() ? null : trialShots;
         // ComfyUI 未跑时不阻塞 HTTP（冷启动 1~3 分钟会超前端 60s 超时）：
         // 转 COMFY_BOOTING 异步拉起，就绪后自动继续 produce 全流程。
         if (!comfyAlive()) {
@@ -1847,7 +1923,7 @@ public class NovelDirectService {
                 try {
                     ensureComfy();
                     if (cancelRequested.remove(id)) return;   // 冷启动期间被取消 → 不再继续出片
-                    doProduce(id);
+                    doProduce(id, trial);
                 } catch (Exception e) {
                     log.error("[novel-direct] 出片启动失败 id={}", id, e);
                     if (cancelRequested.remove(id)) return;   // 取消触发的异常，不回写
@@ -1861,7 +1937,7 @@ public class NovelDirectService {
             });
             return Map.of("id", id, "status", "COMFY_BOOTING");
         }
-        return doProduce(id);
+        return doProduce(id, trial);
     }
 
     /** ComfyUI 探活（秒级）。 */
@@ -1875,7 +1951,7 @@ public class NovelDirectService {
         }
     }
 
-    private Map<String, Object> doProduce(Long id) {
+    private Map<String, Object> doProduce(Long id, List<Integer> trialShots) {
         NovelDirectProject p = must(id);
         if (p.getStatus() != NovelDirectProject.Status.ASSETS_DONE
                 && p.getStatus() != NovelDirectProject.Status.COMFY_BOOTING) {
@@ -1974,6 +2050,11 @@ public class NovelDirectService {
                     .toString().replace('\\', '/'));
             genArgs.put("propTemplatePath3", copyTemplate(pd, "h3native_template_3ref.json")
                     .toString().replace('\\', '/'));
+            // 试跑模式（2026-10-12）：只出指定镜——与 regenShots 同一 gen.only 机制，正式全量重写 profile 后自然失效
+            if (trialShots != null && !trialShots.isEmpty()) {
+                genArgs.put("only", new ArrayList<Integer>(trialShots));
+                genArgs.put("skipExisting", false);
+            }
             gen.put("gen", genArgs);
             paths.put("qcJson", delivery.resolve("qc.json").toString().replace('\\', '/'));
             paths.put("mixedAudio", delivery.resolve(slug + "_mixed.m4a").toString().replace('\\', '/'));
