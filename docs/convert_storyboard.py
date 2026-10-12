@@ -3,9 +3,12 @@
 - shot_id 直接用 IMG-S-xx-xx（与本地已生成的 34 张关键帧文件名一致，导入时可整批作镜首参考图）
 - visual = 景别｜标题 + 画面描述；对白/字幕里的「…」抽成 lines
 - chars 锚点取自 黄金三章角色卡.md 的硬约束口径（颜良黄金三章严禁人形）
-- frames 缺省 72（3 秒 @24fps）
+- frames 按台词估时与「约Xs」标注取大（2026-10-12 用户拍板拆镜+新版分镜）：
+  max(72, max(ceil(总字数/4.5字每秒×24fps)+24帧余量, 约Xs×24))，上限 362 帧（15.1 秒）——
+  H3 原生节点训练区间 124~362 帧（nodes_minimax_h3.py：trained range，超出 untested），
+  触顶打印警告提示继续拆镜，不许静默截断
 """
-import json, re, sys
+import json, math, re, sys
 from pathlib import Path
 
 MD = Path(r"D:\project\novel\世界重构\漫剧分镜_黄金三章.md")
@@ -29,10 +32,14 @@ md = MD.read_text(encoding="utf-8")
 chunks = re.split(r"\n### ", md)
 shots = []
 for c in chunks:
-    m = re.match(r"SHOT-(\d)-(\d+)｜([^｜\n]+)｜(.+)", c)
+    m = re.match(r"SHOT-(\d)-(\d+)([a-zA-Z]?)｜([^｜\n]+)｜(.+)", c)
     if not m:
         continue
-    ch, no, jing, tit = m.group(1), int(m.group(2)), m.group(3).strip(), m.group(4).strip()
+    ch, no, suf, jing, tit = m.group(1), int(m.group(2)), m.group(3), m.group(4).strip(), m.group(5).strip()
+    # 「约Xs」时长标注（新版分镜）：从标题尾部分离，不混进 visual
+    m_dur = re.search(r"｜约([\d.]+)s\s*$", tit)
+    user_sec = float(m_dur.group(1)) if m_dur else 0.0
+    tit = re.sub(r"｜约[\d.]+s\s*$", "", tit)
     def field(name):
         mm = re.search(r"- \*\*" + name + r"\*\*：(.+)", c)
         return mm.group(1).strip() if mm else ""
@@ -48,15 +55,22 @@ for c in chunks:
     chars_hit = [n for n in CHARS if n in visual or n in c.split("\n")[0]]
     if not chars_hit:
         chars_hit = [n for n in CHARS if n in c]
+    # frames：台词估时 与 用户「约Xs」标注 取大；下限 72（3s），上限 362（H3 训练区间 15.1s）
+    n_chars = sum(len(q) for q in lines)
+    est = math.ceil(n_chars / 4.5 * 24) + 24
+    frames = min(362, max(72, est, round(user_sec * 24)))
+    if max(est, round(user_sec * 24)) > 362:
+        print(f"⚠ IMG-S-{int(ch):02d}-{no:02d}{suf}：需 {max(est, round(user_sec*24))} 帧"
+              f"（台词 {n_chars} 字 / 标注 {user_sec}s）超出 H3 单段上限 362 帧（15.1 秒），须继续拆镜")
     shots.append({
         "id": len(shots) + 1,
-        "shot_id": f"IMG-S-{int(ch):02d}-{no:02d}",
+        "shot_id": f"IMG-S-{int(ch):02d}-{no:02d}{suf}",
         "scene": f"s0{ch}",
         "visual": f"{jing}｜{tit}。{visual}",
         "visualBasis": "原著黄金三章人工分镜（漫剧分镜_黄金三章.md）",
         "characters": chars_hit,
         "lines": lines,
-        "frames": 72,
+        "frames": frames,
         "events": [f"ev{len(shots) + 1:02d}"],  # 一镜一事件溯源（gates.eventGraph 硬门禁要求）
         "keyframePrompt": kf,
     })

@@ -967,7 +967,9 @@ public class NovelDirectService {
             } else {
                 frames = 72;
             }
-            s.put("frames", Math.max(48, Math.min(144, frames)));
+            // 上限 362：H3 原生节点训练区间 124~362 帧（15.1s，nodes_minimax_h3.py tooltip）。
+            // 2026-10-12 前钳 144 导致长台词镜全部被截到 6 秒（用户发现"台词说不完"根因之一）。
+            s.put("frames", Math.max(48, Math.min(362, frames)));
             shots.add(s);
         }
         if (shots.isEmpty()) {
