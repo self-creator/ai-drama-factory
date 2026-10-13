@@ -117,12 +117,11 @@ public class NovelDirectService {
                 try {
                     return sanitizeTitle(String.valueOf(callLocalLlm(TITLE_SYS, excerpt).get("novel")));
                 } catch (java.io.IOException e) {
-                    // 本地 llama-server 未启动/不可达 → 云端
+                    // 本地 llama-server 未启动/不可达 → 云端（WorkBuddy 交接）
                 }
             }
-            if (silflowKey != null && !silflowKey.isBlank()) {
-                return sanitizeTitle(String.valueOf(callCloudLlm(TITLE_SYS, excerpt, null).get("novel")));
-            }
+            // 2026-10-13：硅基流动用不了，云端兜底默认走 WorkBuddy 交接（不再依赖 silflowKey）
+            return sanitizeTitle(String.valueOf(callCloudLlm(TITLE_SYS, excerpt, null).get("novel")));
         } catch (Exception ignore) {
             // 起标题失败不阻塞建任务
         }
@@ -795,7 +794,13 @@ public class NovelDirectService {
                 // 落一个空图占位（适配在上游已完成，run 流程不消费事件内容）。
                 Files.writeString(dir.resolve("novel-events.json"), "{\"events\":[]}", StandardCharsets.UTF_8);
             }
-            Files.writeString(dir.resolve("storyboard.json"), p.getStoryboardJson(), StandardCharsets.UTF_8);
+            // 字幕中英双语默认（2026-10-13）：落盘前把分镜 lines 翻成英文写 lines_en；
+            // 翻译失败只 WARN 不阻断（字幕降级纯中文），不开双语则不翻。
+            String sbJson = p.getStoryboardJson();
+            if (subtitleBilingual) {
+                sbJson = translateStoryboardLines(sbJson);
+            }
+            Files.writeString(dir.resolve("storyboard.json"), sbJson, StandardCharsets.UTF_8);
             Files.writeString(dir.resolve("适配说明.md"), buildReadme(p), StandardCharsets.UTF_8);
 
             // 外部导入：把暂存的角色图/关键帧搬进正式项目目录（runAssets 会跳过已存在的、refMap 优先关键帧）
@@ -1234,14 +1239,12 @@ public class NovelDirectService {
 
     // ════════════════════════════ 千问直出小说（生成 → 展示 → 一键进编剧分镜） ════════════════════════════
 
-    @Value("${drama.model.silflow.api-key:}")
-    private String silflowKey;
+    /** 字幕中英双语（2026-10-13 用户拍板「中英文做成默认」）：confirm 落盘时把分镜 lines 翻译成
+     *  英文写 lines_en，字幕阶段 subtitle.build 读到 textEn 自动产出中英双语块。默认开启，可关。 */
+    @Value("${drama.subtitle.bilingual:true}")
+    private boolean subtitleBilingual;
 
-    /** 小说生成模型（可配置，默认千问）：drama.model.silflow.llm 或请求级 model 覆盖。 */
-    @Value("${drama.model.silflow.llm:Qwen/Qwen2.5-72B-Instruct}")
-    private String defaultNovelModel;
-
-    /** 大模型提供方：local=本机 llama.cpp（默认），cloud=硅基流动。local 不可达时自动回落 cloud。 */
+    /** 大模型提供方：local=本机 llama.cpp（默认），cloud=WorkBuddy 交接（2026-10-13 起，原硅基流动已弃用）。 */
     @Value("${drama.model.llm.provider:local}")
     private String llmProvider;
 
@@ -1255,6 +1258,23 @@ public class NovelDirectService {
 
     @Value("${drama.model.llm.local.model:D:/soft/ComfyUI/models/LLM/QQZ2026/Qwen3.8-27B-ZeroRefusal-UD-IQ4_XS-MTP-GGUF/Qwen3.8-27B-ZeroRefusal-UD-IQ4_XS-V3-Final-MTP.gguf}")
     private String localLlmModel;
+
+    /** 数据落地根目录（宿主侧），用于推导 workbuddy 交接桥目录（与插件 AgentBridge.root 对齐）。 */
+    @Value("${drama.data-dir:./data}")
+    private String dataDir;
+
+    /** WorkBuddy Agent 交接桥目录；空则取 <data-dir> 的兄弟 work/agent-bridge（对齐插件默认）。 */
+    @Value("${drama.model.workbuddy.bridge-dir:}")
+    private String workbuddyBridgeDir;
+
+    /** WorkBuddy 交接用的模型 id（与插件 AgentBridge.DEFAULT_MODEL 一致）。 */
+    @Value("${drama.model.workbuddy.model:deepseek-v4.1-flash}")
+    private String workbuddyModel;
+
+    /** 文本 LLM 交接超时（秒）。区别于 SPI 能力的 900s：翻译/起标题是 confirm/建任务的同步步骤，
+     *  超时须短并快速降级（翻译降级纯中文、标题回落「未命名」），不能卡住入口。 */
+    @Value("${drama.model.workbuddy.text-timeout-sec:60}")
+    private int workbuddyTextTimeoutSec;
 
     /**
      * 用 AI 生成小说。
@@ -1303,7 +1323,7 @@ public class NovelDirectService {
                 raw = completeLocalRaw(system, user);
                 usedProvider = "local";
             } catch (java.io.IOException e) {
-                throw new IllegalStateException("本地千问不可用：" + e.getMessage() + "；如想走云端请选择「云端 Qwen2.5-72B」", e);
+                throw new IllegalStateException("本地千问不可用：" + e.getMessage() + "；如想走云端请选择「云端（WorkBuddy 交接）」", e);
             } finally {
                 shutdownLocalLlm();
             }
@@ -1366,7 +1386,7 @@ public class NovelDirectService {
                 raw = completeLocalRaw(system, user.toString());
                 usedProvider = "local";
             } catch (java.io.IOException e) {
-                throw new IllegalStateException("本地千问不可用：" + e.getMessage() + "；如想走云端请选择「云端 Qwen2.5-72B」", e);
+                throw new IllegalStateException("本地千问不可用：" + e.getMessage() + "；如想走云端请选择「云端（WorkBuddy 交接）」", e);
             } finally {
                 shutdownLocalLlm();
             }
@@ -1589,45 +1609,251 @@ public class NovelDirectService {
         return novel;
     }
 
-    /** 云端 raw：只返回模型原始文本。 */
+    /**
+     * 云端 raw：默认走 WorkBuddy 交接（2026-10-13 用户拍板「硅基流动用不了，默认 workbuddy」），
+     * 只返回模型原始文本。model 参数（原硅基流动的模型 id）在 workbuddy 交接下不再采信，
+     * 实际模型由 {@code drama.model.workbuddy.model} 决定。
+     */
     private String completeCloudRaw(String system, String user, String model) {
-        if (silflowKey == null || silflowKey.isBlank()) {
-            throw new IllegalStateException("未配置大模型 API Key（drama.model.silflow.api-key）");
-        }
-        String llm = (model == null || model.isBlank()) ? defaultNovelModel : model.trim();
+        String schema = "payloadJson 是完整的小说正文文本（第一行可含《标题》），之后直接是正文，"
+                + "不要任何解释性文字。";
+        String novel = workbuddyComplete("NovelWriter", schema, system, user);
+        if (novel.isBlank()) throw new IllegalStateException("大模型返回空内容");
+        return novel;
+    }
+
+    // ════════════════════════════ WorkBuddy Agent 交接（文本 LLM） ════════════════════════════
+
+    private static final String BRIDGE_PROTOCOL = "drama-agent-bridge/1";
+
+    /**
+     * 走 WorkBuddy Agent 交接通道完成一次文本产出（翻译 / 小说 / 起标题共用）。
+     *
+     * <p>WorkBuddy 模型通道是"前端 SDK + publishableKey + 精确 Origin 校验"形态，后端禁止直连
+     * （官方把 BFF 代理列为禁用），故复用 agent-bridge 文件契约：写 req.json 到 inbox，等应答方
+     * （WorkBuddy 智能体）回写 outbox 的 res.json。协议对齐插件 {@code AgentBridge}
+     * （drama-agent-bridge/1）、桥目录共用同一个，保证应答方只认一套契约。
+     *
+     * <p>超时是显式失败（不是静默回落）：各调用点自行降级留痕，绝不假装产出。
+     */
+    private String workbuddyComplete(String capability, String responseSchema, String system, String user) {
+        Path bridge = workbuddyBridgePath();
+        Path inbox = bridge.resolve("inbox");
+        Path outbox = bridge.resolve("outbox");
+        Path archive = bridge.resolve("archive");
         try {
-            java.net.http.HttpClient client = java.net.http.HttpClient.newBuilder()
-                    .connectTimeout(java.time.Duration.ofSeconds(20)).build();
-            String body = Json.write(Map.of(
-                    "model", llm,
-                    "messages", List.of(
-                            Map.of("role", "system", "content", system),
-                            Map.of("role", "user", "content", user)),
-                    "temperature", 0.8, "stream", false));
-            java.net.http.HttpRequest req = java.net.http.HttpRequest.newBuilder(
-                    java.net.URI.create("https://api.siliconflow.cn/v1/chat/completions"))
-                    .header("Content-Type", "application/json")
-                    .header("Authorization", "Bearer " + silflowKey)
-                    .timeout(java.time.Duration.ofMinutes(5))
-                    .POST(java.net.http.HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8)).build();
-            java.net.http.HttpResponse<String> resp =
-                    client.send(req, java.net.http.HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            if (resp.statusCode() / 100 != 2) {
-                throw new IllegalStateException("大模型调用失败 HTTP " + resp.statusCode() + "：" + truncate(resp.body(), 200));
+            Files.createDirectories(inbox);
+            Files.createDirectories(outbox);
+            Files.createDirectories(archive);
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("workbuddy 交接目录不可写: " + bridge + "（" + e.getMessage() + "）", e);
+        }
+
+        String callId = "wb-" + capability.toLowerCase().replaceAll("[^a-z0-9]", "") + "-"
+                + System.currentTimeMillis() + "-"
+                + Integer.toHexString(java.util.concurrent.ThreadLocalRandom.current().nextInt(0x1000, 0x10000));
+
+        Map<String, Object> req = new LinkedHashMap<>();
+        req.put("protocol", BRIDGE_PROTOCOL);
+        req.put("callId", callId);
+        req.put("providerId", "workbuddy");
+        req.put("model", workbuddyModel);
+        req.put("capability", capability);
+        req.put("stage", null);
+        req.put("stageDisplay", null);
+        req.put("projectId", null);
+        req.put("expect", "text");
+        req.put("responseSchema", responseSchema);
+        req.put("system", system);
+        req.put("user", user);
+        req.put("input", Map.of());
+        req.put("createdAt", java.time.Instant.now().toString());
+        req.put("deadlineAt", java.time.Instant.now().plusMillis(workbuddyTextTimeoutSec * 1000L).toString());
+
+        Path reqFile = inbox.resolve(callId + ".req.json");
+        Path resFile = outbox.resolve(callId + ".res.json");
+        writeAtomicString(reqFile, Json.write(req));
+        log.info("[workbuddy] 已提交文本交接 {}（能力 {}）→ {}", callId, capability, reqFile);
+
+        long deadlineNanos = System.nanoTime() + workbuddyTextTimeoutSec * 1_000_000_000L;
+        while (System.nanoTime() < deadlineNanos) {
+            if (Files.exists(resFile)) {
+                return consumeWorkbuddy(reqFile, resFile, archive, callId);
             }
-            Map<String, Object> root = Json.readObject(resp.body());
-            Object content = ((Map<?, ?>) ((List<?>) root.get("choices")).get(0));
-            content = ((Map<?, ?>) content).get("message");
-            String novel = String.valueOf(((Map<?, ?>) content).get("content"));
-            if (novel.isBlank()) throw new IllegalStateException("大模型返回空内容");
-            return novel;
-        } catch (java.io.IOException | java.lang.InterruptedException e) {
-            throw new IllegalStateException("大模型调用异常：" + e.getMessage(), e);
+            try {
+                Thread.sleep(500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        // 超时：显式失败。请求文件留在 inbox，人回来还能补交，不用重跑前序工序。
+        throw new IllegalStateException("等待 WorkBuddy 智能体产出超时（" + workbuddyTextTimeoutSec + "s）"
+                + "，未收到 " + resFile.getFileName() + "。请求仍在 " + reqFile);
+    }
+
+    /** 读回写、校验 ok、取 payloadJson、归档。 */
+    private String consumeWorkbuddy(Path reqFile, Path resFile, Path archive, String callId) {
+        String raw;
+        try {
+            raw = Files.readString(resFile, StandardCharsets.UTF_8);
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("workbuddy 交接响应读取失败: " + resFile + "（" + e.getMessage() + "）", e);
+        }
+        Map<String, Object> res;
+        try {
+            res = Json.readObject(raw);
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("workbuddy 交接响应不是合法 JSON: " + resFile + " —— " + e.getMessage(), e);
+        }
+        try {
+            Path dest = archive.resolve(callId);
+            Files.createDirectories(dest);
+            if (Files.exists(reqFile)) {
+                Files.move(reqFile, dest.resolve(reqFile.getFileName()),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+            if (Files.exists(resFile)) {
+                Files.move(resFile, dest.resolve(resFile.getFileName()),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (java.io.IOException e) {
+            log.warn("[workbuddy] 归档失败（不影响产出）: {} — {}", callId, e.getMessage());
+        }
+        boolean ok = Boolean.TRUE.equals(res.get("ok")) || "true".equalsIgnoreCase(String.valueOf(res.get("ok")));
+        if (!ok) {
+            String err = res.get("error") == null ? "(无 error 字段)" : String.valueOf(res.get("error"));
+            throw new IllegalStateException("WorkBuddy 交接被判定失败（" + callId + "）: " + err);
+        }
+        Object payload = res.get("payloadJson");
+        if (payload == null || String.valueOf(payload).isBlank()) {
+            throw new IllegalStateException("workbuddy 交接响应缺少 payloadJson（" + callId + "）");
+        }
+        return String.valueOf(payload);
+    }
+
+    /** 桥目录：优先显式配置，否则 <data-dir> 的兄弟 work/agent-bridge（对齐插件 AgentBridge.root）。 */
+    private Path workbuddyBridgePath() {
+        if (workbuddyBridgeDir != null && !workbuddyBridgeDir.isBlank()) {
+            return Path.of(workbuddyBridgeDir).toAbsolutePath();
+        }
+        return Path.of(dataDir).toAbsolutePath().resolveSibling("work").resolve("agent-bridge").toAbsolutePath();
+    }
+
+    /** 先写 .tmp 再原子移动，避免应答方读到半截 JSON。 */
+    private static void writeAtomicString(Path target, String content) {
+        try {
+            Path tmp = target.resolveSibling(target.getFileName() + ".tmp");
+            Files.writeString(tmp, content, StandardCharsets.UTF_8);
+            Files.move(tmp, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("写 workbuddy 交接文件失败: " + target + "（" + e.getMessage() + "）", e);
         }
     }
 
     private Map<String, Object> callLocalLlm(String system, String user) throws java.io.IOException {
         return extractTitleAndNovel(completeLocalRaw(system, user), null);
+    }
+
+    // ════════════════════════════ 字幕中英双语翻译 ════════════════════════════
+
+    private static final int TRANSLATE_BATCH = 30;
+
+    /**
+     * 字幕中英双语默认（2026-10-13 用户拍板「中英文做成默认」）：把 storyboard JSON 里每镜
+     * lines 翻译成英文，写平行的 lines_en 数组（与 lines 一一对应，空行位置填空串）。
+     * 下游 shot_accept.py 产字幕时间轴时把 lines_en 对齐到台词真值写 textEn，
+     * SubtitlePlugin.build 读到 textEn 自动产出中英双语块（中文上、英文下）。
+     * 翻译失败只 WARN 不阻断：字幕降级纯中文，出片照常（显式降级优于静默——留痕）。
+     */
+    private String translateStoryboardLines(String storyboardJson) {
+        Map<String, Object> sb;
+        try {
+            sb = Json.readObject(storyboardJson);
+        } catch (RuntimeException e) {
+            log.warn("[novel-direct] storyboard JSON 不可解析，跳过双语翻译：{}", e.getMessage());
+            return storyboardJson;
+        }
+        if (sb == null || !(sb.get("shots") instanceof List<?> shots)) return storyboardJson;
+
+        // 1) 收集全部非空台词（保持逐句顺序）
+        List<String> all = new ArrayList<>();
+        for (Object o : shots) {
+            if (o instanceof Map<?, ?> sm && sm.get("lines") instanceof List<?> l) {
+                for (Object x : l) {
+                    String t = String.valueOf(x).trim();
+                    if (!t.isEmpty()) all.add(t);
+                }
+            }
+        }
+        if (all.isEmpty()) return storyboardJson;
+
+        // 2) 分批翻译（避免单次输出过长被截断）
+        Map<String, String> en = new LinkedHashMap<>();
+        try {
+            for (int i = 0; i < all.size(); i += TRANSLATE_BATCH) {
+                List<String> batch = new ArrayList<>(all.subList(i, Math.min(i + TRANSLATE_BATCH, all.size())));
+                List<String> out = translateBatch(batch);
+                for (int j = 0; j < batch.size(); j++) {
+                    if (j < out.size() && out.get(j) != null && !out.get(j).isBlank()) {
+                        en.put(batch.get(j), out.get(j).trim());
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.warn("[novel-direct] 台词翻译失败，字幕降级纯中文：{}", e.getMessage());
+            return storyboardJson;
+        }
+        if (en.isEmpty()) return storyboardJson;
+
+        // 3) 回填 lines_en（与 lines 平行，空行位置填空串）
+        for (Object o : shots) {
+            if (!(o instanceof Map<?, ?> sm) || !(sm.get("lines") instanceof List<?> l)) continue;
+            List<String> linesEn = new ArrayList<>();
+            boolean any = false;
+            for (Object x : l) {
+                String e = en.get(String.valueOf(x).trim());
+                linesEn.add(e == null ? "" : e);
+                if (e != null) any = true;
+            }
+            if (any) ((Map<String, Object>) sm).put("lines_en", linesEn);
+        }
+        return Json.write(sb);
+    }
+
+    /**
+     * 批量翻译中文台词 → 英文（默认 WorkBuddy 交接，2026-10-13 用户拍板「硅基流动用不了，默认 workbuddy」）。
+     * 返回与输入等长的英文数组。交接超时/失败抛异常，由 {@link #translateStoryboardLines} 捕获降级纯中文。
+     */
+    private List<String> translateBatch(List<String> lines) {
+        String system = "你是短剧对白中译英翻译。把每句中文台词翻成自然口语英文，保留语气与称呼，"
+                + "不解释、不加引号、不编号。只输出一个 JSON 字符串数组，顺序与输入一一对应，长度必须相同。";
+        String user = Json.write(lines);
+        String schema = "payloadJson 必须是一个 JSON 字符串数组，长度与输入台词数组完全一致、顺序一一对应，"
+                + "每项是该句台词的英文翻译（不加引号、不编号）。";
+        String payload = workbuddyComplete("Translate", schema, system, user);
+        Object parsed = extractJsonArray(payload);
+        if (!(parsed instanceof List<?> arr)) {
+            throw new IllegalStateException("翻译输出不是 JSON 数组：" + truncate(payload, 200));
+        }
+        List<String> out = new ArrayList<>();
+        for (Object x : arr) out.add(String.valueOf(x).trim());
+        return out;
+    }
+
+    /** 从模型输出里提取第一个 JSON 数组（容忍 ```json 代码块包裹 / 前后缀说明文字）。 */
+    private Object extractJsonArray(String text) {
+        if (text == null) return null;
+        String t = text.trim();
+        int i = t.indexOf('[');
+        int j = t.lastIndexOf(']');
+        if (i < 0 || j <= i) return null;
+        try {
+            return Json.read(t.substring(i, j + 1));
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     private Map<String, Object> callCloudLlm(String system, String user, String model) {

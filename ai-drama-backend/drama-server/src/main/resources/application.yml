@@ -46,11 +46,14 @@ drama:
   allow-mock: false
   data-dir: ./data
   model:
-    # 启动 provider：推导出"启动态路由"。mock 时为 mock-media / mock-script …
-    provider: mock
+    # 启动 provider：推导出"启动态路由"。workbuddy 时其 7 项文本/图片能力（剧本/分镜/角色/
+    # 图片/文本优化/合规/质检）走 Agent 交接通道成为默认基线，其余视频/TTS/音乐等回退 silflow/mock。
+    # （2026-10-13 用户拍板「硅基流动用不了，默认用 workbuddy」）
+    provider: workbuddy
     # 只有白名单内的平台才参与智能选型——没配 key 的平台一调用就 401，
-    # 让算法把它选出来比"没得选"更糟
-    available-providers: mock
+    # 让算法把它选出来比"没得选"更糟。workbuddy 优先（order 最小），silflow 兜底 workbuddy
+    # 没有的视频/TTS/合成，mock 最后兜底（默认档 allow-mock=false 时不装载）。
+    available-providers: workbuddy,silflow,mock
     # 时延闸门（秒/次）：参与自动选型的候选若时延超过它就被挡下，并记入 excludedByLatency。
     # 0 = 不设闸门。★ **刻意默认不开**：现有一号最慢的正式成员是硅基流动图生视频
     # （1800 秒 = 30 分钟），一刀切的默认闸门会把正常成员也挡掉——那不是修缺陷，是制造新缺陷。
