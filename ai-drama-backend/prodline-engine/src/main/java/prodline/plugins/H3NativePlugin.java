@@ -480,7 +480,9 @@ public final class H3NativePlugin implements Capability {
             return s.filter(p -> {
                 String n = p.getFileName().toString();
                 if (!n.startsWith(namePrefix) || !n.endsWith(".mp4")) return false;
-                if (n.contains("-audio")) return false;
+                // 只认带音轨成片（-audio.mp4）为"已出片"：无音轨原片 _00001.mp4 是中间产物，
+                // 若只剩原片、成片被删，旧判据会把原片当"已出片"跳过 → 成片永久缺镜（s02/s09 实踩）。
+                if (!n.contains("-audio")) return false;
                 if (minBytes > 0) {
                     try { return Files.size(p) >= minBytes; } catch (Exception e) { return false; }
                 }

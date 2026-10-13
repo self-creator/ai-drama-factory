@@ -2347,6 +2347,10 @@ public class NovelDirectService {
             paths.put("_outputs", List.of("clipsDir", "qcJson", "mixedAudio", "assembledRaw", "assembledSr",
                     "expectedFinal", "acceptJson", "acceptMd", "subtitleTimeline", "subtitleSrt",
                     "expectedFinalSubtitled"));
+            // 全量出片是小时级长任务（39 镜 ≈ 16h）：引擎默认 await 超时 14400s 兜不住，
+            // 跑到中途被 close() interrupt → 镜 N 抛 InterruptedException → run FAILED（2026-10-13 实踩）。
+            // timeoutSec 只是"卡死兜底"（单镜超时另有 H3NativePlugin.RunOpts.timeout 把关），设 24h 留足余量。
+            profile.put("timeoutSec", 86400L);
 
             Path profilePath = pd.resolve("prodline-noveldirect.json");
             Files.writeString(profilePath, Json.write(profile), StandardCharsets.UTF_8);
