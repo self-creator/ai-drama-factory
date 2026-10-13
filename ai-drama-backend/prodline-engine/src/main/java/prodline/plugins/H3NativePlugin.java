@@ -155,6 +155,14 @@ public final class H3NativePlugin implements Capability {
         //   ⚠ H3 声音条件是**单说话人**：同一镜两个角色都开口时，只能锚其中一个。
         Map<String, Object> audioRefMap = args.get("audioRefMap") instanceof Map<?, ?> m ? cast(m) : Map.of();
         String audioRefDefault = Json.strOr(args, "audioRefDefault", "");
+        // ★ 跨镜接力（2026-10-13 加）：镜 N 拿镜 N-1 的产物视频做 ref_videos（原生支持
+        //   "Reference video frames at 24 fps (2-15s)"），治跨镜动作跳变——此前跨镜运动
+        //   连续性纯靠文字，画面动作会跳。opt-in，默认关（存量项目零影响）。
+        boolean chainRefVideo = Boolean.parseBoolean(String.valueOf(args.getOrDefault("chainRefVideo", "false")));
+        // ★ ref_image_size 可配置：match=换速度（默认）/ max=身份保真（2048px 短边，慢数倍）。
+        //   只在非 match 时替换模板里的硬编码槽位，默认零改动。
+        String refImageSize = Json.strOr(args, "refImageSize", "match");
+        String prevVideoPath = "";   // 跨镜接力：上一镜产物视频绝对路径（无上一镜时为空=不接力）
         List<Object> propKeys = Json.arrOr(args, "propMatchKeys");
         Map<String, Object> extra = args.get("extraVars") instanceof Map<?, ?> m ? cast(m) : Map.of();
         List<Object> only = Json.arrOr(args, "only");
@@ -265,6 +273,8 @@ public final class H3NativePlugin implements Capability {
                     skipped.add(id);
                     skippedExisting.add(Map.of("shot", id, "file", exist));
                     System.out.println("[h3native] 镜 " + id + " 产物已在位 → 跳过（断电续传）：" + exist);
+                    // 跨镜接力：跳过的镜也有产物，下一镜要用它接力
+                    if (chainRefVideo) prevVideoPath = scanDir.resolve(exist).toString();
                     continue;
                 }
             }
@@ -381,6 +391,12 @@ public final class H3NativePlugin implements Capability {
                 vars.put("REF_IMAGE3", propRef2); need.add("REF_IMAGE3");
             }
             if (!audioRef.isEmpty()) { vars.put("REF_AUDIO", audioRef); need.add("REF_AUDIO"); }
+            // ★ 跨镜接力：镜 N 拿镜 N-1 产物视频做 ref_videos（治动作跳变）。首镜 / 上一镜
+            //   失败或未产出时 prevVideoPath 为空 → 不接力（fail-closed：接力不了就退回纯文字）。
+            if (chainRefVideo && !prevVideoPath.isEmpty()) {
+                vars.put("REF_VIDEO", prevVideoPath);
+                need.add("REF_VIDEO");
+            }
             vars.put("WIDTH", W);
             vars.put("HEIGHT", H);
             vars.put("LENGTH", Json.longOr(shot, "frames", 124));
@@ -410,6 +426,11 @@ public final class H3NativePlugin implements Capability {
             } else {
                 useText = tplText;
             }
+            // ★ ref_image_size 可配置：非 match 时替换模板硬编码的 "match"
+            if (!"match".equals(refImageSize) && useText.contains("\"ref_image_size\": \"match\"")) {
+                useText = useText.replace("\"ref_image_size\": \"match\"",
+                        "\"ref_image_size\": \"" + refImageSize + "\"");
+            }
             RunOpts opts = new RunOpts(timeout, poll, outputDir, need, mainProduct,
                     Json.longOr(args, "zombieSec", 0));
             String err = runOne(url, useText, t, vars, opts, one);
@@ -417,9 +438,15 @@ public final class H3NativePlugin implements Capability {
                 one.put("why", err);
                 failed.add(one);
                 System.out.println("[h3native] 镜 " + id + " 失败：" + err);
+                // 跨镜接力：本镜失败 ⇒ 跨镜连续性已断，下一镜不再拿更早的产物接力
+                if (chainRefVideo) prevVideoPath = "";
             } else {
                 done.add(one);
                 System.out.println("[h3native] 镜 " + id + " 完成 → " + one.get("files"));
+                // 跨镜接力：记录本镜产物绝对路径，供下一镜 ref_videos 接力
+                if (chainRefVideo && one.get("mainProductPath") != null) {
+                    prevVideoPath = String.valueOf(one.get("mainProductPath"));
+                }
             }
         }
 
@@ -559,7 +586,7 @@ public final class H3NativePlugin implements Capability {
         //    打成 `ref_jiangzhu.png2`（不存在的文件）。2026-10-04 打样实锤：
         //    LoadImage 拿到坏文件名，而 ComfyUI **照样返回 success** ⇒ 剑参考图静默失效，
         //    台账里只表现为 varsApplied 少了 `$REF_IMAGE2`。属「命令成功但那件事没发生」。
-        String text = tplText;
+        String text = injectMediaRefs(tplText, vars);
         List<String> applied = new ArrayList<>();
         List<String> keys = new ArrayList<>(vars.keySet());
         keys.sort((x, y) -> Integer.compare(y.length(), x.length()));
@@ -918,6 +945,67 @@ public final class H3NativePlugin implements Capability {
             }
         }
         return 0;
+    }
+
+    /**
+     * 动态注入 ref_audios / ref_videos 槽位（模板本身不含这些槽位时）。
+     *
+     * <p>背景（2026-10-13）：MiniMaxH3ReferenceToVideo 原生支持 ref_audios（独立参考音频，
+     * 锚定说话人音色）与 ref_videos（2-15s@24fps 参考视频帧，跨镜动作接力），但三份出片
+     * 模板只挂了 ref_images 没挂这两路 ⇒ 音色锚定/跨镜接力的代码（audioRefMap/chainRefVideo）
+     * 虽已就绪，模板却无处承接，配了参数反而被占位符交叉校验点名 FAIL。
+     *
+     * <p>做法：配了 REF_AUDIO/REF_VIDEO 时，向模板字符串注入：
+     *   <ol>
+     *   <li>加载节点 VHS_LoadAudio（audio_file=$REF_AUDIO，相对 ComfyUI input 目录）/
+     *       VHS_LoadVideoPath（video=$REF_VIDEO，绝对路径，force_rate=24 对齐 ref_videos 规格）；
+     *   <li>MiniMaxH3ReferenceToVideo.inputs 的 ref_images 字段后追加 ref_audios/ref_videos
+     *       引用（autogrow 打包字典，随后由 flattenAutogrow 展平成顶层点号键）。
+     *   </ol>
+     *   注入的 $REF_AUDIO/$REF_VIDEO 占位由随后的 vars 替换循环填成真实路径。
+     *
+     * <p>fail-closed：找不到 H3 节点或 ref_images 字段 ⇒ 原样返回（不注入），
+     *   由占位符交叉校验（requiredVars 缺即 FAIL）点名，绝不静默。
+     *
+     * @return 注入后的模板字符串（未注入时原样返回）
+     */
+    static String injectMediaRefs(String text, Map<String, Object> vars) {
+        String audio = str(vars.get("REF_AUDIO"));
+        String video = str(vars.get("REF_VIDEO"));
+        if (audio.isEmpty() && video.isEmpty()) return text;
+        int h3 = text.indexOf("MiniMaxH3ReferenceToVideo");
+        if (h3 < 0) return text;   // 无 H3 节点：异常模板，交 requireVars 兜底
+        int ri = text.indexOf("\"ref_images\"", h3);
+        if (ri < 0) return text;   // 无 ref_images 字段：无从定位插入点，交 requireVars 兜底
+        int brace = text.indexOf('{', ri);
+        if (brace < 0) return text;
+        int depth = 0, end = -1;
+        for (int i = brace; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '{') depth++;
+            else if (c == '}') {
+                depth--;
+                if (depth == 0) { end = i; break; }
+            }
+        }
+        if (end < 0) return text;
+        int lastBrace = text.lastIndexOf('}');
+        StringBuilder nodes = new StringBuilder();
+        if (!audio.isEmpty()) {
+            nodes.append(", \"90\": {\"class_type\": \"VHS_LoadAudio\", \"inputs\": {\"audio_file\": \"$REF_AUDIO\"}}");
+        }
+        if (!video.isEmpty()) {
+            nodes.append(", \"91\": {\"class_type\": \"VHS_LoadVideoPath\", \"inputs\": "
+                    + "{\"video\": \"$REF_VIDEO\", \"force_rate\": 24, \"frame_load_cap\": 360}}");
+        }
+        StringBuilder refs = new StringBuilder();
+        if (!audio.isEmpty()) refs.append(", \"ref_audios\": {\"ref_audio_0\": [\"90\", 0]}");
+        if (!video.isEmpty()) refs.append(", \"ref_videos\": {\"ref_video_0\": [\"91\", 0]}");
+        StringBuilder sb = new StringBuilder(text);
+        // 先插靠后的（末尾节点），再插靠前的（ref_images 后引用）：靠前索引不受靠后插入影响
+        sb.insert(lastBrace, nodes.toString());
+        sb.insert(end + 1, refs.toString());
+        return sb.toString();
     }
 
     /**

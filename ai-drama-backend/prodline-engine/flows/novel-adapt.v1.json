@@ -28,7 +28,10 @@
  "extendAllow": [
   "g4",
   "archive",
-  "archive_audio"
+  "archive_audio",
+  "wmcheck",
+  "erasecheck",
+  "identitycheck"
  ],
  "stages": [
   {
@@ -453,6 +456,48 @@
    },
    "waits": [
     "stage.archive.done"
+   ]
+  },
+  {
+   "id": "wmcheck",
+   "action": "wm.check",
+   "args": {
+    "python": "@paths.python",
+    "pluginsDir": "@paths.watermarkPluginsDir",
+    "projectRoot": "@paths.projectRoot"
+   },
+   "_note": "参考图水印/logo 自查（红果硬规范：成片不得带水印/黑边/平台 logo；参考图带水印会被 H3 学进画面）。wm_check.py 从项目侧 cast.json 的 probes.watermark_samples 读样本图，裁右下角拼对照图供人眼判。缺样本即 exit 报错（fail-closed，不静默）。可选扩展：profile 的 flow.mount 加 wmcheck 才跑。",
+   "waits": [
+    "stage.g0.done"
+   ]
+  },
+  {
+   "id": "erasecheck",
+   "action": "erase.detect",
+   "args": {
+    "python": "@paths.python",
+    "pluginsDir": "@paths.erasePluginsDir",
+    "projectRoot": "@paths.projectRoot",
+    "video": "@paths.assembledRaw"
+   },
+   "_note": "合片母版幻觉文字检测（detect-only，不改画面）：AI 生成画面常出伪汉字/乱码字，逐帧 OCR 检出，命中即 exit 非零拦停交人工决策（直接全片擦会误删剧情文字，故只检测不自动擦）。放在烧字幕前（避免把 srt 字幕误判为伪字）。可选扩展：mount 加 erasecheck 才跑。",
+   "waits": [
+    "stage.assemble.done"
+   ]
+  },
+  {
+   "id": "identitycheck",
+   "action": "qc.identity",
+   "args": {
+    "python": "@paths.gatePython",
+    "pluginsDir": "@paths.qcPluginsDir",
+    "projectRoot": "@paths.projectRoot",
+    "video": "@paths.assembledRaw",
+    "json": "@paths.identityJson"
+   },
+   "_note": "角色身份一致性门禁（L3）：同一角色跨镜换脸（如主角被画成小女孩）是 H3 高发缺陷，逐段抽帧 ArcFace 比对 vs 角色卡真值；--char 缺省取项目侧 cast.json 的 cast_default(human)，阈值走 gate_identity.py 缺省（pass-t 0.60 / impostor-t 0.35 / intra-t 0.85）。解释器用 gatePython（insightface 在 LatentSync venv，ComfyUI venv 没有）。可选扩展：mount 加 identitycheck 才跑。",
+   "waits": [
+    "stage.assemble.done"
    ]
   }
  ]
