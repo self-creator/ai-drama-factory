@@ -808,6 +808,10 @@ public class NovelDirectService {
             p.setStatus(NovelDirectProject.Status.CONFIRMED);
             p.setProjectDir(dir.toString());
             repo.save(p);
+            // 外部导入：确认后自动出图（角色定妆卡 + 每镜关键帧 + 场景图），不满意再单张替换/重生成（2026-10-13 用户拍板）
+            if ("IMPORT".equals(p.getSource())) {
+                worker.submit(() -> runAssets(id));
+            }
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("projectDir", dir.toString());
             out.put("eventsFile", dir.resolve("novel-events.json").toString());
@@ -1822,11 +1826,43 @@ public class NovelDirectService {
                 sceneRows.add(row);
             }
 
+            // ── ④b 逐镜出关键帧（关键帧纳入自动范围，2026-10-13 用户拍板）────────────
+            //   只导分镜时由系统自动出每镜首帧参考图（root/关键帧/{shot_id}.png）；已有（导入/上轮）跳过复用。
+            //   提示词优先 shot.image_prompt（英文），否则用 shot.visual（中文）套统一风格前缀。
+            Path kfDir = root.resolve("关键帧");
+            Files.createDirectories(kfDir);
+            List<Map<String, Object>> kfRows = new ArrayList<>();
+            for (Object o : shots) {
+                Map<String, Object> shot = (Map<String, Object>) o;
+                String shotId = String.valueOf(shot.get("shot_id"));
+                Path kf = kfDir.resolve(shotId + ".png");
+                Map<String, Object> krow = new LinkedHashMap<>();
+                krow.put("type", "keyframe");
+                krow.put("name", shotId);
+                krow.put("file", kf.toString());
+                String kfPrompt = String.valueOf(shot.getOrDefault("image_prompt", "")).trim();
+                if (kfPrompt.isEmpty()) {
+                    String visual = String.valueOf(shot.getOrDefault("visual", "")).trim();
+                    kfPrompt = "电影质感分镜关键帧，赛璐璐动画风（清晰轮廓线、平整色块、硬边阴影），竖屏 9:16：" + visual;
+                }
+                krow.put("prompt", kfPrompt);
+                if (Files.isRegularFile(kf) && Files.size(kf) > 0) {
+                    krow.put("ok", true);
+                    krow.put("source", "import");
+                    kfRows.add(krow);
+                    continue;
+                }
+                genImage(tpl, kfPrompt, seed += 3571, "nd_" + id + "_kf_" + sanitize(shotId), kf);
+                krow.put("ok", Files.size(kf) > 0);
+                krow.put("seed", seed);
+                krow.put("source", "ai");
+                kfRows.add(krow);
+            }
+
             // ── ⑤ 参考图拷进 ComfyUI input（gen 阶段 REF_IMAGE 用；refDir 已在③创建）────
             //   2026-10-12：优先用导入的镜关键帧（root/关键帧/{shot_id}.png）作该镜首参考图——
             //   H3NativePlugin 的 refMap(shot_id) 本就是最高优先级，正好承接"先检视图再出视频"的链路。
             String refDirName = "ND" + id + "_refs";
-            Path kfDir = root.resolve("关键帧");
             Map<String, String> refMap = new LinkedHashMap<>();
             for (Object o : shots) {
                 Map<String, Object> shot = (Map<String, Object>) o;
@@ -1876,11 +1912,13 @@ public class NovelDirectService {
             Map<String, Object> asset = new LinkedHashMap<>();
             asset.put("cards", cardRows);
             asset.put("scenes", sceneRows);
+            asset.put("keyframes", kfRows);
             asset.put("refMap", refMap);
             asset.put("charRefMap", charRefMap);
             asset.put("sceneRefMap", sceneRefMap);
             asset.put("overall", cardRows.stream().allMatch(r -> Boolean.TRUE.equals(r.get("ok")))
-                    && sceneRows.stream().allMatch(r -> Boolean.TRUE.equals(r.get("ok"))) ? "PASS" : "FAIL");
+                    && sceneRows.stream().allMatch(r -> Boolean.TRUE.equals(r.get("ok")))
+                    && kfRows.stream().allMatch(r -> Boolean.TRUE.equals(r.get("ok"))) ? "PASS" : "FAIL");
             p.setAssetJson(Json.write(asset));
             p.setStatus(NovelDirectProject.Status.ASSETS_DONE);
             repo.save(p);
@@ -2384,7 +2422,8 @@ public class NovelDirectService {
 
             Map<String, Object> asset = Json.readObject(p.getAssetJson());
             boolean isCharCard = false;
-            for (String key : List.of("cards", "scenes")) {
+            boolean isKeyframe = false;
+            for (String key : List.of("cards", "scenes", "keyframes")) {
                 List<Object> rows = asset.get(key) instanceof List<?> l ? new ArrayList<Object>(l) : new ArrayList<>();
                 for (Object o : rows) {
                     if (o instanceof Map<?, ?> m && target.toString().equals(String.valueOf(m.get("file")))) {
@@ -2392,15 +2431,17 @@ public class NovelDirectService {
                         ((Map<String, Object>) m).put("originName", filename);
                         // 变体卡不属于 H3 参考图（refs 只放基准卡），替换后不刷 refDir
                         if ("cards".equals(key) && m.get("variant") == null) isCharCard = true;
+                        if ("keyframes".equals(key)) isKeyframe = true;
                     }
                 }
                 asset.put(key, rows);
             }
-            // 角色卡被替换 → 同步刷 ComfyUI 参考图（refMap 里的文件名 = 角色名.png）
-            if (isCharCard) {
+            // 角色卡/关键帧被替换 → 同步刷 ComfyUI 参考图（角色卡=角色名.png，关键帧=kf_{shot_id}.png）
+            if (isCharCard || isKeyframe) {
                 Path refDir = Path.of(comfyInput, "ND" + id + "_refs");
                 if (Files.isDirectory(refDir)) {
-                    Files.copy(target, refDir.resolve(target.getFileName()),
+                    String refName = isKeyframe ? "kf_" + target.getFileName().toString() : target.getFileName().toString();
+                    Files.copy(target, refDir.resolve(refName),
                             java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                 }
             }
@@ -2443,9 +2484,10 @@ public class NovelDirectService {
 
             Map<String, Object> asset = Json.readObject(p.getAssetJson());
             boolean isCharCard = false;
+            boolean isKeyframe = false;
             boolean found = false;
             long seed = System.currentTimeMillis() % 100000000L;
-            for (String key : List.of("cards", "scenes")) {
+            for (String key : List.of("cards", "scenes", "keyframes")) {
                 List<Object> rows = asset.get(key) instanceof List<?> l ? new ArrayList<Object>(l) : new ArrayList<>();
                 for (Object o : rows) {
                     if (!(o instanceof Map<?, ?>)) continue;
@@ -2480,13 +2522,14 @@ public class NovelDirectService {
                     }
                     m.put("ok", Files.size(target) > 0);
                     if ("cards".equals(key) && m.get("variant") == null) isCharCard = true;
+                    if ("keyframes".equals(key)) isKeyframe = true;
                 }
                 asset.put(key, rows);
             }
             if (!found) throw new IllegalArgumentException("目标素材不在当前任务的验收清单里");
 
             boolean allOk = true;
-            for (String key : List.of("cards", "scenes")) {
+            for (String key : List.of("cards", "scenes", "keyframes")) {
                 List<Object> rows = asset.get(key) instanceof List<?> l ? new ArrayList<Object>(l) : new ArrayList<>();
                 for (Object o : rows) {
                     if (o instanceof Map<?, ?> m && !Boolean.TRUE.equals(m.get("ok"))) allOk = false;
@@ -2497,11 +2540,12 @@ public class NovelDirectService {
             p.setAssetJson(Json.write(asset));
             repo.save(p);
 
-            // 角色卡被重生成 → 同步刷 ComfyUI 参考图
-            if (isCharCard) {
+            // 角色卡/关键帧被重生成 → 同步刷 ComfyUI 参考图（角色卡=角色名.png，关键帧=kf_{shot_id}.png）
+            if (isCharCard || isKeyframe) {
                 Path refDir = Path.of(comfyInput, "ND" + id + "_refs");
                 if (Files.isDirectory(refDir)) {
-                    Files.copy(target, refDir.resolve(target.getFileName()),
+                    String refName = isKeyframe ? "kf_" + target.getFileName().toString() : target.getFileName().toString();
+                    Files.copy(target, refDir.resolve(refName),
                             java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                 }
             }
@@ -2636,6 +2680,7 @@ public class NovelDirectService {
         upsertArtifacts(id, "shots", scanDir(comfyOutput + "/novel_direct_" + id));
         if (projectRoot != null) {
             upsertArtifacts(id, "scenes", scanDir(projectRoot.resolve("场景库").toString()));
+            upsertArtifacts(id, "keyframes", scanDir(projectRoot.resolve("关键帧").toString()));
         }
 
         return artifactRepo.findByProjectIdOrderByStageAscShotIdAscFileNameAsc(id);

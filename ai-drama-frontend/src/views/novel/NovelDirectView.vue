@@ -244,7 +244,7 @@
             <b>④ 素材生成与验收</b>
             <el-tag v-if="detail.assets" :type="detail.assets.overall === 'PASS' ? 'success' : 'danger'" size="small" class="ml8">
               {{ detail.assets.overall || '—' }}</el-tag>
-            <span class="hint ml8">角色定妆卡 / 场景图（ComfyUI Qwen-Image）</span>
+            <span class="hint ml8">角色定妆卡 / 场景图 / 每镜关键帧（ComfyUI Qwen-Image）</span>
           </template>
           <div class="actions" v-if="detail.status === 'CONFIRMED'">
             <el-button type="primary" :loading="asseting" @click="onGenAssets">自动出角色卡与场景图</el-button>
@@ -267,7 +267,7 @@
               <b>素材验收清单</b>
               <el-tag :type="detail.assets?.overall === 'PASS' ? 'success' : 'danger'" size="small" class="ml8">
                 {{ detail.assets?.overall || '—' }}</el-tag>
-              <span class="hint ml8">逐张核对：角色定妆卡 / 场景图</span>
+              <span class="hint ml8">逐张核对：角色定妆卡 / 场景图 / 每镜关键帧（不满意可逐张上传替换或按提示词重生成）</span>
             </div>
             <el-row :gutter="12" class="mb8">
               <el-col v-for="a in allAssets" :key="a.file" :span="8" :lg="6">
@@ -275,7 +275,7 @@
                   <el-image :src="assetSrc(a.file)" fit="cover" style="width:100%;height:160px"
                     :preview-src-list="[assetSrc(a.file)]" preview-teleported />
                   <div class="asset-name">
-                    <el-tag size="small" :type="a.type === 'char' ? 'primary' : 'warning'">{{ a.type === 'char' ? '角色' : '场景' }}</el-tag>
+                    <el-tag size="small" :type="a.type === 'char' ? 'primary' : a.type === 'keyframe' ? 'danger' : 'warning'">{{ { char: '角色', scene: '场景', keyframe: '关键帧' }[a.type] || a.type }}</el-tag>
                     {{ a.name }}
                     <el-tooltip v-if="a.variant" content="以该角色基准定妆卡为参考，用 Edit-2511 生成的一致性变体" placement="top">
                       <el-tag size="small" type="info">变体·{{ a.variant }}</el-tag>
@@ -382,11 +382,11 @@
         </el-collapse>
 
       </el-tab-pane>
-      <!-- ══════════ 页签三：外部导入（分镜提示 + 角色图）══════════ -->
+      <!-- ══════════ 页签三：外部导入（只传分镜 → 自动出图）══════════ -->
       <el-tab-pane label="导入分镜" name="import">
         <el-card shadow="never" class="mb">
-          <template #header><b>外部导入：分镜提示 + 角色图 → 检视 → 出视频</b>
-            <span class="hint ml8">跳过 AI 编剧/分镜/出图；上传后自动跑结构自校验，检视确认后走同一条素材与出片链</span></template>
+          <template #header><b>外部导入：只传分镜 → 自动出图 → 检视替换 → 出视频</b>
+            <span class="hint ml8">跳过 AI 编剧/分镜；上传分镜 JSON 自校验确认后，角色定妆卡与每镜关键帧由系统自动生成，不满意可逐张上传替换或按提示词重生成</span></template>
           <el-form label-width="90px">
             <el-form-item label="标题">
               <el-input v-model="impTitle" placeholder="如：颜良不想毁灭人类·黄金三章" maxlength="100" style="max-width:420px;" />
@@ -396,20 +396,11 @@
               <div class="hint" style="width:100%;">prodline 分镜契约（chars/scenes/shots[]，每镜 visual 必填、frames=秒×24）；
                 分镜提示词 md 请先用转换脚本转成 JSON 再上传</div>
             </el-form-item>
-            <el-form-item label="角色图">
-              <input type="file" accept="image/png,image/jpeg" multiple @change="onImpChars" />
-              <div class="hint" style="width:100%;">文件名主名 = 角色名，如 颜良.png、周满仓.png（可多选；已有角色图导入后素材环节自动复用不再重生成）</div>
-            </el-form-item>
-            <el-form-item label="镜关键帧">
-              <input type="file" accept="image/png,image/jpeg" multiple @change="onImpShots" />
-              <div class="hint" style="width:100%;">文件名主名 = 镜号 shot_id，如 zd-01.png（可多选；出视频时作为该镜的首参考图）</div>
-            </el-form-item>
             <el-form-item>
               <el-button type="primary" :loading="importing" :disabled="!impTitle.trim() || !impStoryboardText" @click="onImport">
                 上传并自校验
               </el-button>
-              <span v-if="impStoryboardText" class="hint ml8">已选分镜 JSON（{{ impStoryboardText.length }} 字符）
-                · 角色图 {{ impCharFiles.length }} 张 · 关键帧 {{ impShotFiles.length }} 张</span>
+              <span v-if="impStoryboardText" class="hint ml8">已选分镜 JSON（{{ impStoryboardText.length }} 字符）· 确认后自动出角色卡与关键帧</span>
             </el-form-item>
           </el-form>
         </el-card>
@@ -479,6 +470,7 @@ const statusText = computed(() => statusTextOf(task.value?.status) === '—' ? '
 const allAssets = computed(() => [
   ...((detail.value?.assets?.cards) || []),
   ...((detail.value?.assets?.scenes) || []),
+  ...((detail.value?.assets?.keyframes) || []),
 ])
 const runWatch = computed(() => 'D:/project/code/ai-drama/ai-drama-backend/drama-server/runs')
 const shots = computed(() => detail.value?.storyboard?.shots || [])
@@ -683,11 +675,9 @@ async function poll(id) {
   }, 4000)
 }
 
-// ── 外部导入（分镜 JSON + 角色图/镜关键帧，2026-10-12）─────────
+// ── 外部导入（只传分镜 JSON，2026-10-13 起角色图/关键帧自动生成）─────────
 const impTitle = ref('')
 const impStoryboardText = ref('')
-const impCharFiles = ref([])
-const impShotFiles = ref([])
 const importing = ref(false)
 /** 后端 /file-raw 预览 URL（projectsRoot 白名单内，含导入暂存区）。 */
 const ndRawUrl = (p) => '/api/novel-direct/file-raw?path=' + encodeURIComponent(p)
@@ -704,8 +694,6 @@ function onImpFile(e) {
   rd.onload = () => { impStoryboardText.value = String(rd.result || '') }
   rd.readAsText(f, 'utf-8')
 }
-function onImpChars(e) { impCharFiles.value = Array.from(e.target.files || []) }
-function onImpShots(e) { impShotFiles.value = Array.from(e.target.files || []) }
 
 async function onImport() {
   importing.value = true
@@ -713,10 +701,8 @@ async function onImport() {
     const fd = new FormData()
     fd.append('title', impTitle.value)
     fd.append('storyboard', impStoryboardText.value)
-    for (const f of impCharFiles.value) fd.append('charImages', f)
-    for (const f of impShotFiles.value) fd.append('shotImages', f)
     const d = await novelDirectApi.importProject(fd)
-    ElMessage.success('导入完成，自校验 ' + (d.checkOverall || '—') + '，请在下方检视分镜与图片')
+    ElMessage.success('导入完成，自校验 ' + (d.checkOverall || '—') + '，请在下方检视分镜')
     task.value = { id: d.id, status: d.status }
     detail.value = d
     stepOpen.value = [3]
@@ -736,9 +722,13 @@ async function onConfirm() {
   confirming.value = true
   try {
     confirmResult.value = await novelDirectApi.confirm(task.value.id)
-    ElMessage.success('分镜已确认落盘，可进入素材生成')
+    ElMessage.success(detail.value?.source === 'IMPORT'
+      ? '分镜已确认，开始自动出角色卡与关键帧'
+      : '分镜已确认落盘，可进入素材生成')
     const d = await novelDirectApi.detail(task.value.id)
     detail.value = d; task.value = d
+    // 外部导入确认后会自动出图（后端 confirm 内触发），轮询跟上直到素材完成
+    if (d.source === 'IMPORT') poll(task.value.id)
   } finally {
     confirming.value = false
   }
