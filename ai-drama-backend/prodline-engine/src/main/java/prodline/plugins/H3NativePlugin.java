@@ -295,10 +295,40 @@ public final class H3NativePlugin implements Capability {
             if (injectLines) {
                 List<Object> shotLines = Json.arrOr(shot, "lines");
                 if (!shotLines.isEmpty()) {
-                    StringBuilder withLines = new StringBuilder(prompt).append("。台词（须逐字说出）：");
-                    for (Object l : shotLines) {
-                        String line = String.valueOf(l).trim();
-                        if (!line.isEmpty()) withLines.append('“').append(line).append('”');
+                    List<Object> charsList = Json.arrOr(shot, "characters");
+                    StringBuilder withLines = new StringBuilder(prompt);
+                    // ★ 2026-10-13：改用 MiniMax H3 官方台词格式「(S1) says: [Chinese] …」。
+                    //   旧写法用中文引号「“台词”」——H3 官方文档明确：口语对白放进引号会被渲染成
+                    //   「画面字幕」而非语音。s34 短台词"周满仓？"实锤：引号让模型没念台词、反而
+                    //   把 visual 描述词当旁白念出来（ASR 相似度 0.14）。
+                    if (charsList.size() == 1) {
+                        // 单角色镜：所有台词归 S1
+                        String cname = String.valueOf(charsList.get(0)).trim();
+                        withLines.append("。").append(cname).append("(S1) says: [Chinese] ");
+                        for (Object l : shotLines) {
+                            String line = stripSpeakerPrefix(String.valueOf(l), charsList);
+                            if (!line.isEmpty()) withLines.append(line);
+                        }
+                    } else if (charsList.isEmpty()) {
+                        // 无角色但有台词 = 旁白（画外音），嘴唇闭合
+                        withLines.append("。(S1) says in an off-screen voiceover: [Chinese] ");
+                        for (Object l : shotLines) {
+                            String line = String.valueOf(l).trim();
+                            if (!line.isEmpty()) withLines.append(line);
+                        }
+                        withLines.append("；说话时嘴唇保持闭合");
+                    } else {
+                        // 多角色镜：按台词开头的「角色名。」前缀匹配说话人编号（S1=第一个出场角色）
+                        for (int li = 0; li < shotLines.size(); li++) {
+                            String line = String.valueOf(shotLines.get(li)).trim();
+                            if (line.isEmpty()) continue;
+                            int sp = speakerIndexOf(line, charsList);
+                            int fallback = Math.min(li, charsList.size() - 1);
+                            String cname = String.valueOf(charsList.get(sp >= 0 ? sp : fallback)).trim();
+                            int snum = (sp >= 0 ? sp : fallback) + 1;
+                            withLines.append("。").append(cname).append("(S").append(snum)
+                                    .append(") says: [Chinese] ").append(stripSpeakerPrefix(line, charsList));
+                        }
                     }
                     prompt = withLines.toString();
                 } else {
@@ -1056,6 +1086,29 @@ public final class H3NativePlugin implements Capability {
 
     private static String clip(String s) {
         return s == null ? "" : (s.length() > 300 ? s.substring(0, 300) + "…" : s);
+    }
+
+    /** 去掉台词开头的「角色名。」「角色名，」等前缀（多角色镜编剧常写"角色名。台词"）。 */
+    private static String stripSpeakerPrefix(String line, List<Object> chars) {
+        String t = line == null ? "" : line.trim();
+        for (Object c : chars) {
+            String cn = String.valueOf(c);
+            for (String sep : new String[]{cn + "。", cn + "，", cn + "：", cn + ":", cn + ","}) {
+                if (t.startsWith(sep)) return t.substring(sep.length()).trim();
+            }
+        }
+        return t;
+    }
+
+    /** 台词开头若带「角色名。」前缀，返回该角色在 chars 里的下标，否则 -1。 */
+    private static int speakerIndexOf(String line, List<Object> chars) {
+        String t = line == null ? "" : line.trim();
+        for (int i = 0; i < chars.size(); i++) {
+            String cn = String.valueOf(chars.get(i));
+            if (t.startsWith(cn + "。") || t.startsWith(cn + "，") || t.startsWith(cn + "：")
+                    || t.startsWith(cn + ":") || t.startsWith(cn + ",")) return i;
+        }
+        return -1;
     }
 
     /**
