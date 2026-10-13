@@ -312,6 +312,10 @@ public class NovelDirectService {
             gen.put("only", new ArrayList<>(shots));
             gen.put("skipExisting", false);
             gen.put("seedBase", System.currentTimeMillis() % 100000000L);
+            // ★ 重出前删除该镜旧产物（2026-10-13 实锤）：ComfyUI 同名文件已存在时会把新片
+            //   存成 _00002 序号递增，而下游 accept/assemble/burn 按固定 _00001 后缀找文件
+            //   ⇒ 验到旧片、新片白出。删干净让重出产物稳定落 _00001。
+            deleteShotProducts(profile, shots);
             Files.writeString(pf, Json.write(profile), StandardCharsets.UTF_8);
         } catch (Exception e) {
             throw new IllegalStateException("重出配置注入失败：" + e.getMessage());
@@ -354,6 +358,29 @@ public class NovelDirectService {
         r.put("status", "PRODUCTION_RUNNING");
         r.put("regenShots", shots);
         return r;
+    }
+
+    /** 重出前删除指定镜的全部产物（_00001/_00002/_00003 三件套），避免 ComfyUI 序号递增。 */
+    private void deleteShotProducts(Map<String, Object> profile, List<Integer> shots) {
+        try {
+            Map<String, Object> paths = (Map<String, Object>) profile.get("paths");
+            String clipsDir = paths == null ? "" : String.valueOf(paths.getOrDefault("clipsDir", ""));
+            String clipPrefix = paths == null ? "" : String.valueOf(paths.getOrDefault("clipPrefix", ""));
+            if (clipsDir.isBlank() || clipPrefix.isBlank()) return;
+            for (int shotNo : shots) {
+                String base = clipPrefix + String.format("%02d", shotNo);
+                for (int seq = 1; seq <= 3; seq++) {
+                    String suffix = String.format("_%05d", seq);
+                    for (String ext : new String[]{".mp4", "-audio.mp4", ".png"}) {
+                        try {
+                            Files.deleteIfExists(Path.of(clipsDir, base + suffix + ext));
+                        } catch (Exception ignore) {
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignore) {
+        }
     }
 
     /**
@@ -2262,6 +2289,18 @@ public class NovelDirectService {
             paths.put("edl", writeEdl(pd, p.getStoryboardJson(), slug).toString().replace('\\', '/'));
             paths.put("mixAudioScript", copyTemplate(pd, "_mix_audio_from_edl.py"));
             paths.put("qcScript", copyTemplate(pd, "_qc_frames.py"));
+            // ★ voice 配音路线（系统级修复，2026-10-13）：对白不再依赖 H3 音画同生自带语音
+            // （中文口播不稳、官方已知限制），改走 GPT-SoVITS TTS 精确配音。台词表/镜窗表由
+            // storyboard 推导（多角色镜按「角色名。」前缀解析说话人）；音色表 voice_map.json
+            // 是项目侧内容包（定角产物），voice 阶段缺即 fail-closed。voice 为 extendAllow
+            // 可选扩展——项目 flow.mount 挂 voice_synth/voice_mix 才走 TTS，不挂保持 H3 原生行为。
+            paths.put("dialogue", writeDialogue(pd, p.getStoryboardJson(), slug).toString().replace('\\', '/'));
+            paths.put("voiceShots", writeVoiceShots(pd, p.getStoryboardJson(), slug).toString().replace('\\', '/'));
+            paths.put("voiceMap", pd.resolve("voice_map.json").toString().replace('\\', '/'));
+            paths.put("gsvUrl", "http://127.0.0.1:9880");
+            paths.put("voicePluginsDir", "D:/project/code/prodline-capability/plugins/audio-voice");
+            paths.put("voiceOutDir", pd.resolve("_voice").toString().replace('\\', '/'));
+            paths.put("voiceTimeline", delivery.resolve(slug + "_voice_timeline.json").toString().replace('\\', '/'));
             paths.put("comfyOutputDir", comfyOutput.replace('\\', '/'));
             paths.put("clipsDir", comfyOutput + "/" + comfyOutName);
             paths.put("upscaleProvider", "comfy");
@@ -2337,15 +2376,11 @@ public class NovelDirectService {
             paths.put("assembledRaw", delivery.resolve(slug + "_assembled_raw.mp4").toString().replace('\\', '/'));
             paths.put("assembledSr", delivery.resolve(slug + "_assembled_sr.mp4").toString().replace('\\', '/'));
             paths.put("expectedFinal", delivery.resolve(slug + "_交付版_1080.mp4").toString().replace('\\', '/'));
-            paths.put("acceptWork", pd.resolve("_accept_tmp").toString().replace('\\', '/'));
-            paths.put("acceptJson", delivery.resolve("分镜验收单.json").toString().replace('\\', '/'));
-            paths.put("acceptMd", delivery.resolve("分镜验收单.md").toString().replace('\\', '/'));
-            paths.put("subtitleTimeline", delivery.resolve(slug + "_subtitle_timeline.json").toString().replace('\\', '/'));
             paths.put("subtitleSrt", delivery.resolve(slug + "_subtitle.srt").toString().replace('\\', '/'));
             paths.put("expectedFinalSubtitled", delivery.resolve(slug + "_交付版_1080_字幕版.mp4").toString().replace('\\', '/'));
             // run 产物清单：doctor 对这些报 PENDING 不计入不健康（开跑前不存在是预期）
             paths.put("_outputs", List.of("clipsDir", "qcJson", "mixedAudio", "assembledRaw", "assembledSr",
-                    "expectedFinal", "acceptJson", "acceptMd", "subtitleTimeline", "subtitleSrt",
+                    "expectedFinal", "voiceTimeline", "subtitleSrt",
                     "expectedFinalSubtitled"));
             // 全量出片是小时级长任务（39 镜 ≈ 16h）：引擎默认 await 超时 14400s 兜不住，
             // 跑到中途被 close() interrupt → 镜 N 抛 InterruptedException → run FAILED（2026-10-13 实踩）。
@@ -2553,6 +2588,89 @@ public class NovelDirectService {
         Path f = pd.resolve("edl-" + slug + ".json");
         Files.writeString(f, Json.write(Map.of("clips", clips)), StandardCharsets.UTF_8);
         return f;
+    }
+
+    /** 台词表（voice.synth/synth_rigid 的 lines 输入）：[{who,text,shot}]，按镜序+句序全收。 */
+    private Path writeDialogue(Path pd, String storyboardJson, String slug) throws Exception {
+        Map<String, Object> sb = Json.readObject(storyboardJson);
+        List<Object> out = new ArrayList<>();
+        for (Object o : (List<Object>) sb.get("shots")) {
+            Map<String, Object> shot = (Map<String, Object>) o;
+            Number id = (Number) shot.get("id");
+            List<String> chars = strList(shot.get("characters"));
+            List<String> lines = strList(shot.get("lines"));
+            List<String> linesEn = strList(shot.get("lines_en"));
+            for (int li = 0; li < lines.size(); li++) {
+                String raw = lines.get(li);
+                if (raw == null || raw.isBlank()) continue;
+                String who = resolveSpeaker(chars, raw);
+                String text = stripSpeakerPrefix(raw, chars);
+                Map<String, Object> rec = new LinkedHashMap<>();
+                rec.put("who", who);
+                rec.put("text", text);
+                rec.put("shot", id.intValue());
+                String textEn = li < linesEn.size() ? linesEn.get(li) : "";
+                if (textEn != null && !textEn.isBlank()) rec.put("textEn", textEn.trim());
+                out.add(rec);
+            }
+        }
+        Path f = pd.resolve("dialogue-" + slug + ".json");
+        Files.writeString(f, Json.write(out), StandardCharsets.UTF_8);
+        return f;
+    }
+
+    /** 镜窗表（synth_rigid 的 shots 输入）：[{shot_id,start,end}]，按 storyboard.frames/24 累加（24fps H3 原生）。 */
+    private Path writeVoiceShots(Path pd, String storyboardJson, String slug) throws Exception {
+        Map<String, Object> sb = Json.readObject(storyboardJson);
+        List<Object> out = new ArrayList<>();
+        double cursor = 0.0;
+        for (Object o : (List<Object>) sb.get("shots")) {
+            Map<String, Object> shot = (Map<String, Object>) o;
+            Number id = (Number) shot.get("id");
+            double frames = ((Number) shot.getOrDefault("frames", 72)).doubleValue();
+            double dur = frames / 24.0;
+            Map<String, Object> rec = new LinkedHashMap<>();
+            rec.put("shot_id", id.intValue());
+            rec.put("start", Math.round(cursor * 1000.0) / 1000.0);
+            rec.put("end", Math.round((cursor + dur) * 1000.0) / 1000.0);
+            out.add(rec);
+            cursor += dur;
+        }
+        Path f = pd.resolve("voice-shots-" + slug + ".json");
+        Files.writeString(f, Json.write(out), StandardCharsets.UTF_8);
+        return f;
+    }
+
+    /** 说话人解析：旁白镜(characters 空)→"旁白"；单角色镜→该角色；多角色镜→按台词「角色名。/,/:」前缀匹配。 */
+    private String resolveSpeaker(List<String> chars, String line) {
+        if (chars == null || chars.isEmpty()) return "旁白";
+        if (chars.size() == 1) return chars.get(0);
+        for (String c : chars) {
+            if (line.startsWith(c + "。") || line.startsWith(c + "，")
+                    || line.startsWith(c + ",") || line.startsWith(c + ":")
+                    || line.startsWith(c + "：")) return c;
+        }
+        return chars.get(0);  // 解析不出则归首个角色（保留原文本，不丢字）
+    }
+
+    /** 去掉多角色镜台词开头的「角色名。/,/:」前缀；单角色/旁白镜无前缀，原样返回。 */
+    private String stripSpeakerPrefix(String line, List<String> chars) {
+        if (chars == null || chars.size() <= 1) return line;
+        for (String c : chars) {
+            for (String sep : new String[]{"。", "，", ",", ":", "："}) {
+                String p = c + sep;
+                if (line.startsWith(p)) return line.substring(p.length()).trim();
+            }
+        }
+        return line;
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<String> strList(Object o) {
+        if (!(o instanceof List<?> l)) return List.of();
+        List<String> r = new ArrayList<>();
+        for (Object x : l) if (x != null) r.add(String.valueOf(x));
+        return r;
     }
 
     /** 同步跑 prodline CLI（doctor 用）；cmd 已含子命令与参数。 */
