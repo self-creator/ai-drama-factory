@@ -44,7 +44,7 @@ public final class SelfTest {
      * T21–T41 全没跑）。写死数字是一次**显式**的代价，换"少跑必然变红"；
      * 不一致时输出里会直接给出正确数字，照抄即可（零猜测成本）。
      */
-    private static final int EXPECTED_CHECKS = 153;   // 改断言后按输出提示同步改（T17 参考图槽位 +1、gates.pictureRefs 专项门禁 +1、T48 事件图谱与双模块 +12、T48 扩展阶段按需挂载 +1、T49 标准模板 +1、T49 shotlang WARN 观察段 +3、T49 I4 fail-closed +1；2026-10-09 boot 必选项为既有断言的内容强化，不新增条数）
+    private static final int EXPECTED_CHECKS = 156;   // 改断言后按输出提示同步改（T17 参考图槽位 +1、gates.pictureRefs 专项门禁 +1、T48 事件图谱与双模块 +12、T48 扩展阶段按需挂载 +1、T49 标准模板 +1、T49 shotlang WARN 观察段 +3、T49 I4 fail-closed +1、T47 voicestudio 引擎接线 +3；2026-10-09 boot 必选项为既有断言的内容强化，不新增条数）
 
     /** 实际执行的断言条数（check 的"真值表"条数，不受早期 return 影响）。 */
     private static int executedChecks = 0;
@@ -460,8 +460,9 @@ public final class SelfTest {
             check("T48 双模块: 模块二 novel-adapt/v1 在册（2026-10-11：必经 19 阶段 …→g0lang shotlang WARN 观察→…→final→review 强制人工签核，『不验收不外发』；g4/archive/archive_audio 可选）",
                     adapt != null && adapt.required().size() == 19 && adapt.required().contains("graph")
                             && adapt.required().contains("g0lang")
-                            && adapt.required().containsAll(List.of("preflight", "boot", "accept", "qc", "muxaudio",
-                                    "upscale", "normalize", "srcheck", "subtitle", "burn", "final", "review"))
+                            && adapt.required().containsAll(List.of("preflight", "boot", "voice_synth", "voice_mix",
+                                    "assemble", "qc", "upscale", "normalize", "srcheck", "subtitle", "burn",
+                                    "final", "review"))
                             && !adapt.required().contains("g4")
                             && adapt.extendAllow().containsAll(List.of("g4", "archive", "archive_audio")),
                     adapt == null ? "未发现 novel-adapt/v1" : String.valueOf(adapt.required()));
@@ -3022,6 +3023,37 @@ public final class SelfTest {
                             && String.valueOf(rb.data().get("why")).contains("pluginsDir"),
                     "status=" + rb.status() + " why=" + rb.data().get("why"));
         }
+
+        // ④ 2026-10-16：voicestudio 引擎接线（engine 透传 + apiUrl 覆盖 + 嵌套音色表引擎感知 + 无 shots 拦截）
+        //   engine=voicestudio 时：RIGID_SPEC 传 --engine；apiUrl 被覆盖为 vs 端点（vsUrl/缺省 3900），
+        //   绝不沿用 gsvUrl（两引擎端点语义不同）；loadVoiceMap 按 engine 取 engines.voicestudio.cast。
+        Path vsMap = dir.resolve("voice_map_vs.json");
+        Files.writeString(vsMap, "{\"engines\":{\"voicestudio\":{\"cast\":{\"a\":{\"profile_id\":\"abcd1234\"}}}}}");
+        Map<String, Object> vsCast = prodline.plugins.VoicePlugin.loadVoiceMap(vsMap, "voicestudio");
+        boolean vsVmOk = vsCast.containsKey("a")
+                && "abcd1234".equals(String.valueOf(((Map<?, ?>) vsCast.get("a")).get("profile_id")));
+        check("T47 voice: voicestudio 嵌套音色表 engines.voicestudio.cast 引擎感知解析", vsVmOk, null);
+
+        //   engine=voicestudio 但缺 shots → FAIL（刚性模式专属，不静默落到 GSV Java 直调）
+        var vsNoShots = synthA.run(Map.of("lines", lines.toString(), "voiceMap", vsMap.toString(),
+                "outDir", outDir.toString(), "ffmpeg", "ffmpeg", "timelineOut", tl.toString(),
+                "engine", "voicestudio"));
+        check("T47 voice.synth: engine=voicestudio 缺 shots → FAIL（不白跑 GSV）",
+                Capability.ActionResult.FAIL.equals(vsNoShots.status())
+                        && String.valueOf(vsNoShots.data().get("why")).contains("voicestudio"),
+                "status=" + vsNoShots.status() + " why=" + vsNoShots.data().get("why"));
+
+        //   engine=voicestudio 全输入齐 → cmd 透传 --engine 且 apiUrl 被覆盖为 3900 speech 端点
+        Map<String, Object> vsArgs = new LinkedHashMap<>(args2);
+        vsArgs.put("engine", "voicestudio");
+        vsArgs.put("apiUrl", "http://127.0.0.1:9880");   // gsv 端点应被覆盖为 vs 端点
+        var vsRan = a.run(vsArgs);
+        String vsCmd = String.valueOf(vsRan.data().get("cmd"));
+        boolean vsWired = vsCmd.contains("--engine") && vsCmd.contains("voicestudio")
+                && vsCmd.contains("--api-url") && vsCmd.contains("3900/v1/audio/speech")
+                && !vsCmd.contains("9880");
+        check("T47 voice.synthRigid: engine=voicestudio 透传 --engine 且 apiUrl 覆盖为 3900 speech 端点", vsWired,
+                vsCmd.length() > 500 ? vsCmd.substring(0, 500) : vsCmd);
     }
 
     private static Path classFor(Path java, Path srcRoot) {

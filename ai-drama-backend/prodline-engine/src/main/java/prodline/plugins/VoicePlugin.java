@@ -63,6 +63,8 @@ public final class VoicePlugin implements Capability {
         ctx.registerAction("voice.seedGuard", VoicePlugin::seedGuard);
         ctx.registerAction("voice.bgm", VoicePlugin::bgm);
         ctx.registerAction("voice.ttsModels", VoicePlugin::ttsModels);
+        // 2026-10-16 新增：VoiceStudio(CosyVoice 3) 零样本克隆建档（profile_id 音色表）
+        ctx.registerAction("voice.vsProfiles", VoicePlugin::vsProfiles);
     }
 
     // ── voice.cast：建立角色定角表（试音选角）──────────────────────────────
@@ -98,6 +100,21 @@ public final class VoicePlugin implements Capability {
     // ── voice.ttsModels：拉取语音合成模型 ─────────────────────────────────
     public static Capability.ActionResult ttsModels(Map<String, Object> args) {
         return ScriptBridge.run(args, "fetch_tts_models.py", new String[][]{}, 7200, "模型拉取失败");
+    }
+
+    // ── voice.vsProfiles：VoiceStudio(CosyVoice 3) 零样本克隆建档 ─────────────
+    // args: { python, pluginsDir, voiceMap(GSV音色表), out(voicestudio音色表落点),
+    //         apiUrl?(默认 http://127.0.0.1:3900), kind?(默认 clone), force?, timeoutSec? }
+    // 产出 engines.voicestudio.cast（{角色:{profile_id,...}}），供 voice.synth engine=voicestudio 消费。
+    // 进程隔离走 API（POST /profiles），不链接 VoiceStudio 源码 —— AGPL 合规边界。
+    public static Capability.ActionResult vsProfiles(Map<String, Object> args) {
+        return ScriptBridge.run(args, "vs_profiles.py", new String[][]{
+                {"voiceMap", "--voice-map", "R"},
+                {"out", "--out", "s"},
+                {"apiUrl", "--api-url", "s"},
+                {"kind", "--kind", "s"},
+                {"force", "--force", "b"},
+        }, 3600, "VoiceStudio 克隆建档失败");
     }
 
     // ── voice.seed：调 audio-voice/make_seed_voice.py（Qwen3-TTS VoiceDesign 造种子）──
@@ -151,6 +168,9 @@ public final class VoicePlugin implements Capability {
     //   sampleSteps(48), seed, namePrefix("line_"), timelineOut, superSampling(true)
     // }
     public static Capability.ActionResult synth(Map<String, Object> args) throws Exception {
+        // ★ 2026-10-16：TTS 引擎选择。缺省 gpt-sovits（ref_audio 零样本克隆）；
+        //   engine=voicestudio 走 CosyVoice 3（profile_id 零样本克隆，OpenAI 兼容 speech 端点）。
+        String engine = Json.strOr(args, "engine", "gpt-sovits");
         String api = Json.strOr(args, "apiUrl", "http://127.0.0.1:9880");
         String linesPath = Json.str(args, "lines");
         String mapPath = Json.str(args, "voiceMap");
@@ -168,20 +188,29 @@ public final class VoicePlugin implements Capability {
         Map<String, Object> d = new LinkedHashMap<>();
         List<Object> lines = loadLines(Path.of(linesPath));
         if (lines.isEmpty()) return Capability.ActionResult.fail(Map.of("why", "台词表为空: " + linesPath));
-        Map<String, Object> vmap = loadVoiceMap(Path.of(mapPath));
+        Map<String, Object> vmap = loadVoiceMap(Path.of(mapPath), engine);
         Path outDir = Path.of(outDirS);
         Files.createDirectories(outDir);
 
         // ① 前置校验（fail-closed：角色没音色 / 参考音不在 → 别浪费一轮 GPU）
+        //    voicestudio 引擎校验 profile_id（克隆音色句柄），gpt-sovits 校验 ref_audio（参考音文件）。
+        boolean vs = "voicestudio".equals(engine);
         List<String> errs = new ArrayList<>();
         for (Object o : lines) {
             if (!(o instanceof Map<?, ?> m)) continue;
             String who = String.valueOf(m.get("who"));
             Object ent = vmap.get(who);
             if (!(ent instanceof Map<?, ?> e)) { errs.add("角色未配音色: " + who); continue; }
-            String ref = String.valueOf(e.get("ref_audio"));
-            if (ref == null || ref.isEmpty() || !Files.isRegularFile(Path.of(ref))) {
-                errs.add("参考音不存在: " + who + " → " + ref);
+            if (vs) {
+                String pid = String.valueOf(e.get("profile_id"));
+                if (pid == null || pid.isEmpty() || "null".equals(pid)) {
+                    errs.add("角色缺 profile_id（voicestudio 克隆音色）: " + who);
+                }
+            } else {
+                String ref = String.valueOf(e.get("ref_audio"));
+                if (ref == null || ref.isEmpty() || !Files.isRegularFile(Path.of(ref))) {
+                    errs.add("参考音不存在: " + who + " → " + ref);
+                }
             }
         }
         if (!errs.isEmpty()) return Capability.ActionResult.fail(Map.of("why", "音色表不全", "errors", errs));
@@ -190,7 +219,13 @@ public final class VoicePlugin implements Capability {
         // （EP01 实证逻辑；算法抽离进能力仓库 audio-voice/synth_rigid.py，Java 侧仅透传+记账）。
         // 不传 shots 时走原全局 speed_factor 顺序合成（保持旧行为，T27 不受影响）。
         // 刚性模式需 python + pluginsDir（指向能力仓库 audio-voice 目录），缺失即 FAIL 提示补齐。
+        // ★ 2026-10-16：voicestudio 引擎只走刚性模式（synth_rigid.py 才懂 profile_id / OpenAI 载荷）——
+        //   非刚性 Java 直调是 GSV 专用载荷，混用会把 OpenAI 格式的 voice 键当成 GSV 参数静默丢弃。
         String shotsPath = Json.strOr(args, "shots", null);
+        if (vs && (shotsPath == null || shotsPath.isEmpty())) {
+            return Capability.ActionResult.fail(Map.of("why",
+                    "voicestudio 引擎需刚性模式：请给 voice.synth 传 shots 镜窗表（profile_id 克隆只由 synth_rigid.py 消费）"));
+        }
         if (shotsPath != null && !shotsPath.isEmpty()) {
             String tlOut = Json.strOr(args, "timelineOut", outDir.resolve("timeline.json").toString());
             Map<String, Object> rigidArgs = new LinkedHashMap<>(args);
@@ -336,6 +371,7 @@ public final class VoicePlugin implements Capability {
             {"lines", "--lines", "R"},
             {"shots", "--shots", "R"},
             {"voiceMap", "--voice-map", "R"},
+            {"engine", "--engine", "s"},
             {"apiUrl", "--api-url", "s"},
             {"ffmpeg", "--ffmpeg", "s"},
             {"outDir", "--out-dir", "s"},
@@ -353,6 +389,17 @@ public final class VoicePlugin implements Capability {
     };
 
     private static Capability.ActionResult rigidSynthRun(Map<String, Object> args) {
+        // ★ 2026-10-16：TTS 引擎选择。缺省 gpt-sovits（ref_audio 零样本克隆）；
+        //   engine=voicestudio 走 CosyVoice 3（OpenAI 兼容 /v1/audio/speech，profile_id 克隆）。
+        //   走 voicestudio 时 apiUrl 一律由 vsUrl 决定（缺省 VoiceStudio 端点），
+        //   不沿用 gsvUrl——两者端点语义不同（gsv 是 base+"/tts"，vs 是完整 speech 端点）。
+        String engine = Json.strOr(args, "engine", "gpt-sovits");
+        if ("voicestudio".equals(engine)) {
+            Map<String, Object> a = new LinkedHashMap<>(args);
+            a.put("engine", "voicestudio");
+            a.put("apiUrl", Json.strOr(args, "vsUrl", "http://127.0.0.1:3900/v1/audio/speech"));
+            args = a;
+        }
         String pluginsDir = Json.strOr(args, "pluginsDir", null);
         if (pluginsDir == null || !Files.isDirectory(Path.of(pluginsDir))) {
             return Capability.ActionResult.fail(Map.of("why", "刚性合成缺少 pluginsDir（能力脚本 synth_rigid.py 所在目录）"));
@@ -481,17 +528,27 @@ public final class VoicePlugin implements Capability {
      * 音色表兼容两种形态（不另造第三套）：
      * ① 扁平  {who:{ref_audio,prompt_text}}             —— 项目侧小表
      * ② 嵌套  {engines:{gpt-sovits:{cast:{who:{...}}}}} —— audio-voice 脚本回写的标准表
+     * ③ 嵌套  {engines:{voicestudio:{cast:{who:{profile_id,...}}}}} —— voicestudio 克隆音色表
      */
     @SuppressWarnings("unchecked")
     public static Map<String, Object> loadVoiceMap(Path p) throws Exception {
+        return loadVoiceMap(p, "gpt-sovits");
+    }
+
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> loadVoiceMap(Path p, String engine) throws Exception {
         Map<String, Object> m = Json.parseObj(Files.readString(p, StandardCharsets.UTF_8));
         Object eng = m.get("engines");
         if (eng instanceof Map<?, ?> e) {
-            Object g = e.get("gpt-sovits");
+            // 先按指定引擎取，再退回连字符→下划线变体（脚本回写用 _ 分隔），最后兜底 gpt-sovits
+            String key = engine == null ? "gpt-sovits" : engine;
+            Object g = e.get(key);
+            if (g == null) g = e.get(key.replace('-', '_'));
+            if (g == null && !"gpt-sovits".equals(key)) g = e.get("gpt-sovits");
             if (g instanceof Map<?, ?> gs && gs.get("cast") instanceof Map<?, ?> c) {
                 return (Map<String, Object>) c;
             }
-            throw new IllegalArgumentException("音色表为 engines 结构但缺 engines.gpt-sovits.cast: " + p);
+            throw new IllegalArgumentException("音色表为 engines 结构但缺 engines." + key + ".cast: " + p);
         }
         return m;
     }
